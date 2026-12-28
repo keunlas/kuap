@@ -41,8 +41,8 @@
 
 /// Frame flag indicating the end of a stream.
 #define KUAP_FLAG_END_STREAM 0x01
-/// Frame flag indicating the end of a header block.
-#define KUAP_FLAG_END_HEADERS 0x04
+/// Frame flag indicating the PING frame requires a Pong frame in response.
+#define KUAP_FLAG_ACK 0x01
 
 namespace kuap::frame {
 

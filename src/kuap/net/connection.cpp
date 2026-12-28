@@ -11,7 +11,7 @@ static kuap::frame::header pong(uint32_t stream_id) {
   kuap::frame::header pong{};
   pong.body_len = 0;
   pong.type = KUAP_TYPE_PONG;
-  pong.flags = KUAP_FLAG_END_STREAM;
+  pong.flags = 0;
   pong.stream_id = stream_id;
   return pong;
 }
@@ -200,7 +200,9 @@ void connection::parse_stream(const frame::header& fhdr,
                               std::string_view payload) {
   // PING -> PONG
   if (fhdr.type == KUAP_TYPE_PING) {
-    send(pong(fhdr.stream_id).to_nstream());
+    if ((fhdr.flags & KUAP_FLAG_ACK) != 0) {
+      send(pong(fhdr.stream_id).to_nstream());
+    }
   }
   // Normal Stream (header + data)
   else if (fhdr.type == KUAP_TYPE_HEADER || fhdr.type == KUAP_TYPE_DATA) {
