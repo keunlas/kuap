@@ -11,7 +11,4 @@
 /// version of kuap.h
 #define KUAP_VERSION 1L
 
-/// update date of kuap.h
-#define KUAP_UPDATE_DATE 20261228L
-
 #endif  // !KEUNLAS_UNIVERSAL_APPLICATION_LAYER_PROTOCOL_H_
