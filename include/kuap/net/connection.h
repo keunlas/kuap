@@ -215,15 +215,22 @@ class connection : public std::enable_shared_from_this<connection> {
   void send(std::string msg);
 
   /**
-   * @brief Initiates a TCP half-close on the write side.
+   * @brief Initiates a TCP half-close on the send direction.
+   *
+   * New sends are rejected while queued output continues to drain. Once the
+   * output queue is empty and no write is outstanding, the socket's send
+   * direction is shut down. Receiving continues until the peer closes the
+   * connection or the read timeout expires. Calling this method more than once
+   * has no effect.
    */
-  void shutdown_write();
+  void shutdown();
 
   /**
    * @brief Forces the connection to close.
    *
-   * Cancels and closes the socket on the connection event loop, discards any
-   * queued output that is not currently being written, and invokes on_close.
+   * Posts to the connection event loop, cancels pending reads and writes,
+   * closes the socket, discards queued output and unfinished streams, and
+   * invokes the connection callbacks.
    */
   void force_close();
 
@@ -244,6 +251,9 @@ class connection : public std::enable_shared_from_this<connection> {
   void resume_read();
 
  private:
+  /// Direction of an asynchronous socket operation.
+  enum class io_direction { read, write };
+
   /**
    * @brief Arms an asynchronous socket read when the connection can accept one.
    */
@@ -277,9 +287,41 @@ class connection : public std::enable_shared_from_this<connection> {
   /**
    * @brief Handles an I/O error reported by an asynchronous socket operation.
    *
+   * @param direction Direction that produced the completion.
    * @param ec Error reported by Asio.
+   * @param bytes_transferred Bytes transferred by the completed operation.
+   * @param read_timed_out Whether the read was cancelled by its timeout.
    */
-  void handle_error(const std::error_code& ec);
+  void handle_error(io_direction direction, const std::error_code& ec,
+                    std::size_t bytes_transferred,
+                    bool read_timed_out = false);
+
+  /**
+   * @brief Shuts down the socket's send direction when queued output drains.
+   */
+  void shutdown_write();
+
+  /**
+   * @brief Handles normal connection termination.
+   */
+  void handle_close();
+
+  /**
+   * @brief Handles a locally initiated forced close on the event loop.
+   */
+  void force_close_on_loop();
+
+  /**
+   * @brief Performs one-shot cleanup and invokes the connection callbacks.
+   */
+  void finalize_connection();
+
+  /**
+   * @brief Removes transferred bytes from the front of the output queue.
+   *
+   * @param bytes Number of bytes successfully written.
+   */
+  void consume_output(std::size_t bytes);
 
  private:
   /// Event loop that executes all socket operations.
@@ -297,8 +339,8 @@ class connection : public std::enable_shared_from_this<connection> {
   std::chrono::steady_clock::duration read_timeout_;
   /// Cancellation signal passed to pending read operations.
   asio::cancellation_signal read_cancel_sig_{};
-  /// Whether a read was cancelled because it timed out.
-  bool read_timedout_{false};
+  /// Generation of the current read used to reject stale timeout completions.
+  std::uint64_t read_generation_{0};
 
   /// Whether an asynchronous read is currently outstanding.
   bool reading_{false};
@@ -313,8 +355,13 @@ class connection : public std::enable_shared_from_this<connection> {
 
   /// Whether an asynchronous write is currently outstanding.
   bool writing_{false};
-  /// Output chunks waiting to be written.
-  std::deque<std::string> out_queue_{};
+  /// Whether the send direction has been shut down and rejects new sends.
+  bool write_shutdown_requested_{false};
+  /// Whether the TCP send direction has been shut down.
+  bool write_shutdown_done_{false};
+  /// Output chunks waiting to be written. Shared ownership keeps in-flight
+  /// buffers alive if final cleanup clears the queue before completion.
+  std::deque<std::shared_ptr<std::string>> out_queue_{};
   /// Total number of bytes currently queued for output.
   std::size_t out_bytes_{0};
 

@@ -25,6 +25,11 @@ static void default_highwater_cb(const kuap::net::connection_ptr& conn,
   }
 }
 
+static bool is_transient_error(const std::error_code& ec) {
+  return ec == asio::error::try_again || ec == asio::error::interrupted ||
+         ec == asio::error::would_block;
+}
+
 }  // namespace
 
 namespace kuap::net {
@@ -107,29 +112,28 @@ void connection::send(std::string msg) {
   });
 }
 
-void connection::shutdown_write() {
+void connection::shutdown() {
   auto self = shared_from_this();
   loop_->post([this, self] {
-    if (!connected_) return;
-    asio::error_code ignored;
-    socket_.shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
+    if (!connected_ || write_shutdown_requested_) return;
+    write_shutdown_requested_ = true;
+    shutdown_write();
   });
+}
+
+void connection::shutdown_write() {
+  if (!connected_ || !write_shutdown_requested_ || write_shutdown_done_ ||
+      writing_ || !out_queue_.empty()) {
+    return;
+  }
+  write_shutdown_done_ = true;
+  std::error_code ignored;
+  socket_.shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
 }
 
 void connection::force_close() {
   auto self = shared_from_this();
-  loop_->post([this, self]() {
-    if (!connected_) return;
-    connected_ = false;
-    std::error_code ignored;
-    socket_.cancel(ignored);
-    socket_.close(ignored);
-    if (!writing_) {
-      out_queue_.clear();
-      out_bytes_ = 0;
-    }
-    if (on_close_) on_close_(self);
-  });
+  loop_->post([this, self]() { force_close_on_loop(); });
 }
 
 void connection::pause_read() {
@@ -148,12 +152,15 @@ void connection::resume_read() {
 void connection::arm_read() {
   if (!connected_ || eof_ || reading_ || read_paused_) return;
   reading_ = true;
+  const std::uint64_t generation = ++read_generation_;
   auto self = shared_from_this();
+  auto timed_out = std::make_shared<bool>(false);
 
   read_timedout_timer_.expires_after(read_timeout_);
-  read_timedout_timer_.async_wait([self](std::error_code ec) {
-    if (!ec) {
-      self->read_timedout_ = true;
+  read_timedout_timer_.async_wait([this, self, timed_out, generation](
+                                       std::error_code ec) {
+    if (!ec && connected_ && reading_ && generation == read_generation_) {
+      *timed_out = true;
       self->read_cancel_sig_.emit(asio::cancellation_type::terminal);
     }
   });
@@ -163,14 +170,14 @@ void connection::arm_read() {
       asio::buffer(input_.write_data(), input_.writable()),
       asio::bind_cancellation_slot(
           read_cancel_sig_.slot(),
-          [this, self](const std::error_code& ec, std::size_t n) {
+          [this, self, timed_out](const std::error_code& ec, std::size_t n) {
             read_timedout_timer_.cancel();
             reading_ = false;
             if (!connected_) {
               return;
             }
-            if (ec) {
-              handle_error(ec);
+            if (ec || n == 0) {
+              handle_error(io_direction::read, ec, n, *timed_out);
               return;
             }
             input_.has_written(n);
@@ -220,9 +227,9 @@ void connection::parse_stream(const frame::header& fhdr,
 }
 
 void connection::arm_write(std::string msg) {
-  if (!connected_ || msg.empty()) return;
+  if (!connected_ || write_shutdown_requested_ || msg.empty()) return;
   out_bytes_ += msg.size();
-  out_queue_.push_back(std::move(msg));
+  out_queue_.push_back(std::make_shared<std::string>(std::move(msg)));
   if (out_bytes_ > highwater_mark_) {
     if (on_highwater_) {
       on_highwater_(shared_from_this(), out_bytes_);
@@ -232,63 +239,133 @@ void connection::arm_write(std::string msg) {
 }
 
 void connection::handle_write() {
+  if (!connected_ || writing_ || out_queue_.empty()) return;
   writing_ = true;
   auto self = shared_from_this();
+
+  std::vector<std::shared_ptr<std::string>> pinned;
+  pinned.reserve(out_queue_.size());
   std::vector<asio::const_buffer> bufs;
   bufs.reserve(out_queue_.size());
-  for (const std::string& data_chunk : out_queue_) {
-    bufs.emplace_back(asio::buffer(data_chunk));
+  for (const auto& data_chunk : out_queue_) {
+    pinned.push_back(data_chunk);
+    bufs.emplace_back(asio::buffer(*data_chunk));
   }
-  asio::async_write(socket_, bufs,
-                    [this, self, n = out_queue_.size()](
-                        const std::error_code& ec, std::size_t) {
-                      writing_ = false;
-                      if (ec) {
-                        if (ec == asio::error::operation_aborted) {
-                          out_queue_.clear();
-                          out_bytes_ = 0;
-                        }
-                        handle_error(ec);
-                        return;
-                      }
-                      if (!connected_) {
-                        out_queue_.clear();
-                        out_bytes_ = 0;
-                        return;
-                      }
-                      for (std::size_t i = 0; i < n; ++i) {
-                        out_bytes_ -= out_queue_.front().size();
-                        out_queue_.pop_front();
-                      }
-                      if (read_paused_ && out_bytes_ < highwater_mark_) {
-                        if (on_highwater_) {
-                          on_highwater_(shared_from_this(), out_bytes_);
-                        }
-                      }
-                      if (!out_queue_.empty()) {
-                        handle_write();
-                      } else {
-                        if (on_write_complete_) {
-                          on_write_complete_(self);
-                        }
-                      }
-                    });
+  asio::async_write(
+      socket_, bufs,
+      [this, self, pinned = std::move(pinned)](
+          const std::error_code& ec, std::size_t bytes_transferred) {
+        writing_ = false;
+        if (!connected_) return;
+
+        consume_output(bytes_transferred);
+
+        if (ec) {
+          handle_error(io_direction::write, ec, bytes_transferred);
+          return;
+        }
+        if (bytes_transferred == 0) {
+          handle_error(io_direction::write, ec, 0);
+          return;
+        }
+
+        if (read_paused_ && out_bytes_ < highwater_mark_) {
+          if (on_highwater_) {
+            on_highwater_(self, out_bytes_);
+          }
+        }
+        if (!connected_) return;
+
+        if (!out_queue_.empty()) {
+          handle_write();
+          return;
+        }
+        shutdown_write();
+        if (on_write_complete_) {
+          on_write_complete_(self);
+        }
+      });
 }
 
-void connection::handle_error(const std::error_code& ec) {
-  if ((ec == asio::error::eof) ||
-      (ec == asio::error::operation_aborted && read_timedout_)) {
-    std::error_code ignore;
-    socket_.shutdown(asio::ip::tcp::socket::shutdown_receive, ignore);
-    eof_ = true;
-    input_.clear();
-    return;
-  }
-  if (ec == asio::error::operation_aborted) {
+void connection::handle_error(io_direction direction, const std::error_code& ec,
+                              std::size_t bytes_transferred,
+                              bool read_timed_out) {
+  if (!connected_) return;
+
+  if (direction == io_direction::read) {
+    if (read_timed_out || ec == asio::error::eof ||
+        (!ec && bytes_transferred == 0)) {
+      handle_close();
+      return;
+    }
+  } else if (ec == asio::error::eof) {
+    force_close_on_loop();
     return;
   }
 
-  force_close();
+  if (is_transient_error(ec)) {
+    if (direction == io_direction::read) {
+      arm_read();
+    } else if (!out_queue_.empty()) {
+      handle_write();
+    } else {
+      shutdown_write();
+      if (on_write_complete_) on_write_complete_(shared_from_this());
+    }
+    return;
+  }
+
+  // Cancellation from force_close() or final cleanup is ignored by the
+  // connected_ guard above. Any other abort while connected leaves the socket
+  // state uncertain.
+  force_close_on_loop();
+}
+
+void connection::handle_close() {
+  finalize_connection();
+}
+
+void connection::force_close_on_loop() {
+  finalize_connection();
+}
+
+void connection::consume_output(std::size_t bytes) {
+  if (bytes > out_bytes_) bytes = out_bytes_;
+  while (bytes > 0 && !out_queue_.empty()) {
+    std::string& front = *out_queue_.front();
+    if (bytes < front.size()) {
+      front.erase(0, bytes);
+      out_bytes_ -= bytes;
+      return;
+    }
+    bytes -= front.size();
+    out_bytes_ -= front.size();
+    out_queue_.pop_front();
+  }
+}
+
+void connection::finalize_connection() {
+  if (!connected_) return;
+  auto self = shared_from_this();
+
+  connected_ = false;
+  eof_ = true;
+  write_shutdown_requested_ = true;
+  write_shutdown_done_ = true;
+  reading_ = false;
+  writing_ = false;
+
+  std::error_code ignored;
+  read_timedout_timer_.cancel();
+  socket_.cancel(ignored);
+  socket_.close(ignored);
+
+  out_queue_.clear();
+  out_bytes_ = 0;
+  streams_.clear();
+
+  if (on_connection_) on_connection_(self);
+  if (on_close_) on_close_(self);  // last line
 }
 
 }  // namespace kuap::net
