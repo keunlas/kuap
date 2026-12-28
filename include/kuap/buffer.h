@@ -80,6 +80,18 @@ class buffer {
   void ensure_writeable(std::size_t len);
 
   /**
+   * @brief Commits len bytes that were written directly to write_data().
+   *
+   * Call this after writing into the writable region to make the bytes
+   * available for reading.
+   *
+   * @param len Number of bytes written.
+   * @return An empty error code on success, or
+   *         std::errc::invalid_argument if len exceeds writable().
+   */
+  std::error_code has_written(std::size_t len);
+
+  /**
    * @brief Appends len bytes to the end of the readable data.
    *
    * @param data Pointer to the bytes to append.
@@ -93,6 +105,17 @@ class buffer {
    * @return Number of bytes available before read_data().
    */
   std::size_t prependable() const noexcept;
+
+  /**
+   * @brief Discards all buffered data and resets the buffer positions.
+   *
+   * Replaces the backing storage with a writable region of init_size bytes
+   * after the reserved prepend space.
+   *
+   * @param init_size Number of writable bytes allocated after the reserved
+   *                  prepend space.
+   */
+  void clear(std::size_t init_size = kInitialSize);
 
  private:
   /// Returns a pointer to the start of the internal storage.

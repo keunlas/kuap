@@ -3,17 +3,16 @@
 
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <string>
 #include <string_view>
 
 namespace kuap {
 
 /**
- * @brief A KUAP stream with an identifier, textual headers, and a shared body.
+ * @brief A KUAP stream with an identifier, textual headers, and a body.
  *
- * Header keys are unique and stored in ascending order. The body is held by a
- * shared pointer and may be null when no body has been assigned.
+ * Header keys are unique and stored in ascending order. The body is stored as a
+ * std::string and is empty until data is assigned or appended.
  */
 class stream {
  public:
@@ -23,9 +22,6 @@ class stream {
   /// A single key-value header entry.
   using header_entry = header_map::value_type;
 
-  /// Shared pointer to the stream body.
-  using body_entry = std::shared_ptr<std::string>;
-
   /**
    * @brief Constructs an empty stream with the given identifier.
    *
@@ -34,42 +30,23 @@ class stream {
   stream(uint32_t id);
 
   /**
-   * @brief Constructs a stream from an identifier, headers, and a shared body.
-   *
-   * @param id Stream identifier.
-   * @param hdrs Initial headers.
-   * @param body Initial shared body, which may be null.
-   */
-  stream(uint32_t id, const header_map& hdrs, body_entry body);
-
-  /**
-   * @brief Constructs a stream from an identifier, serialized headers, and a
-   *        shared body.
-   *
-   * @param id Stream identifier.
-   * @param hdrs Header text containing 'Key: Value' entries separated by CRLF.
-   * @param body Initial shared body, which may be null.
-   */
-  stream(uint32_t id, std::string_view hdrs, body_entry body);
-
-  /**
-   * @brief Constructs a stream from an identifier, headers, and a body copy.
+   * @brief Constructs a stream from an identifier, headers, and a body.
    *
    * @param id Stream identifier.
    * @param hdrs Initial headers.
    * @param body Initial body contents.
    */
-  stream(uint32_t id, const header_map& hdrs, std::string_view body);
+  stream(uint32_t id, const header_map& hdrs, std::string body);
 
   /**
    * @brief Constructs a stream from an identifier, serialized headers, and a
-   *        body copy.
+   *        body.
    *
    * @param id Stream identifier.
    * @param hdrs Header text containing 'Key: Value' entries separated by CRLF.
    * @param body Initial body contents.
    */
-  stream(uint32_t id, std::string_view hdrs, std::string_view body);
+  stream(uint32_t id, std::string_view hdrs, std::string body);
 
   /**
    * @brief Returns the stream identifier.
@@ -86,11 +63,11 @@ class stream {
   const header_map& headers() const noexcept;
 
   /**
-   * @brief Returns the shared stream body.
+   * @brief Returns the stream body.
    *
-   * @return Constant reference to the shared body pointer, which may be null.
+   * @return Constant reference to the body string.
    */
-  const body_entry& body() const noexcept;
+  const std::string& body() const noexcept;
 
   /**
    * @brief Serializes all headers in 'Key: Value' format.
@@ -134,30 +111,16 @@ class stream {
   void append_headers(std::string_view hdrs);
 
   /**
-   * @brief Replaces the stream body with a shared body.
-   *
-   * @param body New shared body.
-   */
-  void set_body(body_entry body);
-
-  /**
-   * @brief Replaces the stream body with a string.
+   * @brief Replaces the stream body.
    *
    * @param body New body contents.
    */
   void set_body(std::string body);
 
   /**
-   * @brief Appends a shared body to the current body or assigns it when empty.
+   * @brief Appends bytes to the stream body.
    *
-   * @param body Body to append or assign.
-   */
-  void append_body(body_entry body);
-
-  /**
-   * @brief Appends bytes to the current body or creates a new body.
-   *
-   * @param body Bytes to append or use as the initial body.
+   * @param body Bytes to append.
    */
   void append_body(std::string_view body);
 
@@ -180,8 +143,8 @@ class stream {
   /// Header entries associated with the stream.
   header_map headers_;
 
-  /// Shared body associated with the stream.
-  body_entry body_;
+  /// Body associated with the stream.
+  std::string body_;
 };
 
 }  // namespace kuap

@@ -1,7 +1,5 @@
 #include <kuap/frame.h>
 
-#include <bit>
-
 namespace kuap::frame {
 
 std::string header::to_nstream() const {
@@ -17,8 +15,14 @@ std::error_code header::to_nstream(std::string& nstr) const {
 }
 
 std::error_code header::to_nstream(void* buf, std::size_t len) const noexcept {
+  if (buf == nullptr) {
+    return std::make_error_code(std::errc::invalid_argument);
+  }
   if (len < KUAP_FRAME_HEADER_LENGTH) {
     return std::make_error_code(std::errc::result_out_of_range);
+  }
+  if (body_len > KUAP_FRAME_PAYLOAD_MAX_SIZE) {
+    return std::make_error_code(std::errc::value_too_large);
   }
   uint8_t* ns = static_cast<uint8_t*>(buf);
   ns[0] = static_cast<uint8_t>((body_len & 0x00ff0000) >> 16);
@@ -39,7 +43,7 @@ std::error_code header::from_nstream(std::string_view nstr) noexcept {
 
 std::error_code header::from_nstream(const void* buf,
                                      std::size_t len) noexcept {
-  if (len < KUAP_FRAME_HEADER_LENGTH) {
+  if (buf == nullptr || len < KUAP_FRAME_HEADER_LENGTH) {
     return std::make_error_code(std::errc::invalid_argument);
   }
   const uint8_t* ns = static_cast<const uint8_t*>(buf);
@@ -52,10 +56,6 @@ std::error_code header::from_nstream(const void* buf,
               (static_cast<uint32_t>(ns[6]) << 16) |
               (static_cast<uint32_t>(ns[7]) << 8) |
               (static_cast<uint32_t>(ns[8]));
-  if constexpr (std::endian::native == std::endian::big) {
-    body_len = std::byteswap(body_len);
-    stream_id = std::byteswap(stream_id);
-  }
   return {};
 }
 

@@ -25,23 +25,17 @@ namespace kuap {
 
 stream::stream(uint32_t id) : id_(id) {}
 
-stream::stream(uint32_t id, const header_map& hdrs, body_entry body)
+stream::stream(uint32_t id, const header_map& hdrs, std::string body)
     : id_(id), headers_(hdrs), body_(std::move(body)) {}
 
-stream::stream(uint32_t id, std::string_view hdrs, body_entry body)
+stream::stream(uint32_t id, std::string_view hdrs, std::string body)
     : stream(id, parse_headers(hdrs), std::move(body)) {}
-
-stream::stream(uint32_t id, const header_map& hdrs, std::string_view body)
-    : stream(id, hdrs, std::make_shared<std::string>(body)) {}
-
-stream::stream(uint32_t id, std::string_view hdrs, std::string_view body)
-    : stream(id, parse_headers(hdrs), std::make_shared<std::string>(body)) {}
 
 uint32_t stream::id() const noexcept { return id_; }
 
 const stream::header_map& stream::headers() const noexcept { return headers_; }
 
-const stream::body_entry& stream::body() const noexcept { return body_; }
+const std::string& stream::body() const noexcept { return body_; }
 
 std::string stream::headers_stream() const {
   std::string header_text;
@@ -71,26 +65,10 @@ void stream::append_headers(std::string_view hdrs) {
   append_headers(std::move(parsed));
 }
 
-void stream::set_body(body_entry body) { body_ = std::move(body); }
-
-void stream::set_body(std::string body) {
-  set_body(std::make_shared<std::string>(std::move(body)));
-}
-
-void stream::append_body(body_entry body) {
-  if (body_) {
-    append_body(*body);
-  } else {
-    body_ = std::move(body);
-  }
-}
+void stream::set_body(std::string body) { body_ = std::move(body); }
 
 void stream::append_body(std::string_view body) {
-  if (body_) {
-    body_->append(body.data(), body.size());
-  } else {
-    body_ = std::make_shared<std::string>(body);
-  }
+  body_.append(body.data(), body.size());
 }
 
 stream::header_map stream::parse_headers(std::string_view hdrs) {

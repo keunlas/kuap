@@ -43,6 +43,14 @@ void buffer::ensure_writeable(std::size_t len) {
   }
 }
 
+std::error_code buffer::has_written(std::size_t len) {
+  if (len > writable()) {
+    return std::make_error_code(std::errc::invalid_argument);
+  }
+  writer_index_ += len;
+  return {};
+}
+
 void buffer::append(const void* data, std::size_t len) {
   ensure_writeable(len);
   const char* d = static_cast<const char*>(data);
@@ -51,6 +59,13 @@ void buffer::append(const void* data, std::size_t len) {
 }
 
 std::size_t buffer::prependable() const noexcept { return reader_index_; }
+
+void buffer::clear(std::size_t init_size) {
+  std::vector<char> new_data(kCheapPrepend + init_size);
+  data_.swap(new_data);
+  reader_index_ = kCheapPrepend;
+  writer_index_ = kCheapPrepend;
+}
 
 char* buffer::begin_data() noexcept { return data_.data(); }
 

@@ -86,8 +86,10 @@ struct header {
    *            KUAP_FRAME_HEADER_LENGTH bytes.
    * @param len Size of buf in bytes.
    * @return An empty error code on success, or
+   *         std::errc::invalid_argument if buf is null,
    *         std::errc::result_out_of_range if len is smaller than
-   *         KUAP_FRAME_HEADER_LENGTH.
+   *         KUAP_FRAME_HEADER_LENGTH, or std::errc::value_too_large if
+   *         body_len exceeds KUAP_FRAME_PAYLOAD_MAX_SIZE.
    */
   std::error_code to_nstream(void* buf, std::size_t len) const noexcept;
 
@@ -107,8 +109,8 @@ struct header {
    * @param buf Pointer to the encoded header bytes.
    * @param len Number of available bytes in buf.
    * @return An empty error code on success, or
-   *         std::errc::invalid_argument if len is smaller than
-   *         KUAP_FRAME_HEADER_LENGTH.
+   *         std::errc::invalid_argument if buf is null or len is smaller
+   *         than KUAP_FRAME_HEADER_LENGTH.
    */
   std::error_code from_nstream(const void* buf, std::size_t len) noexcept;
 
