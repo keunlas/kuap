@@ -39,7 +39,7 @@ timepoint now() { return std::chrono::steady_clock::now(); }
 connection::connection(eventloop* loop, asio::ip::tcp::socket socket)
     : loop_(loop),
       socket_(std::move(socket)),
-      read_timedout_timer_(loop_->io_ctx()),
+      read_timeout_timer_(loop_->io_ctx()),
       read_timeout_(std::chrono::minutes(kReadTimeout)),
       highwater_mark_(kHighWaterSize),
       on_highwater_(default_highwater_cb) {
@@ -50,13 +50,13 @@ connection::connection(eventloop* loop, asio::ip::tcp::socket socket)
   }
 }
 
-connection::~connection() { connected_ = false; }
+connection::~connection() { state_ = conn_state::closed; }
 
 const std::string& connection::peer_addr() const { return peer_addr_; }
 
 eventloop* connection::loop() const { return loop_; }
 
-bool connection::is_connected() const { return connected_; }
+bool connection::is_connected() const { return state_ == conn_state::active; }
 
 bool connection::is_highwater() const noexcept {
   return out_bytes_ > highwater_mark_;
@@ -97,8 +97,8 @@ void connection::set_on_write_complete(write_complete_cb cb) {
 void connection::start() {
   auto self = shared_from_this();
   loop_->post([this, self]() {
-    if (!connected_ && !eof_) {
-      connected_ = true;
+    if (state_ == conn_state::idle) {
+      state_ = conn_state::active;
       if (on_connection_) on_connection_(self);
       arm_read();
     }
@@ -115,18 +115,31 @@ void connection::send(std::string msg) {
 void connection::shutdown() {
   auto self = shared_from_this();
   loop_->post([this, self] {
-    if (!connected_ || write_shutdown_requested_) return;
-    write_shutdown_requested_ = true;
-    shutdown_write();
+    if (state_ != conn_state::active) return;
+    if (wstate_ == write_state::shutdown_pending ||
+        wstate_ == write_state::writing_shutdown_pending ||
+        wstate_ == write_state::shutdown) {
+      return;
+    }
+    if (wstate_ == write_state::writing) {
+      wstate_ = write_state::writing_shutdown_pending;
+      return;
+    }
+
+    wstate_ = write_state::shutdown_pending;
+    if (out_queue_.empty()) {
+      shutdown_write();
+    } else {
+      handle_write();
+    }
   });
 }
 
 void connection::shutdown_write() {
-  if (!connected_ || !write_shutdown_requested_ || write_shutdown_done_ ||
-      writing_ || !out_queue_.empty()) {
-    return;
-  }
-  write_shutdown_done_ = true;
+  if (state_ != conn_state::active) return;
+  if (wstate_ != write_state::shutdown_pending) return;
+  if (!out_queue_.empty()) return;
+  wstate_ = write_state::shutdown;
   std::error_code ignored;
   socket_.shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
 }
@@ -138,51 +151,81 @@ void connection::force_close() {
 
 void connection::pause_read() {
   auto self = shared_from_this();
-  loop_->post([this, self]() { read_paused_ = true; });
+  loop_->post([this, self]() {
+    if (state_ == conn_state::closed) return;
+    if (rstate_ == read_state::reading) {
+      rstate_ = read_state::reading_paused;
+    } else if (rstate_ == read_state::idle) {
+      rstate_ = read_state::paused;
+    }
+  });
 }
 
 void connection::resume_read() {
   auto self = shared_from_this();
   loop_->post([this, self]() {
-    read_paused_ = false;
-    if (connected_ && !eof_) arm_read();
+    if (state_ == conn_state::closed) return;
+    switch (rstate_) {
+      case read_state::reading_paused:
+        rstate_ = read_state::reading;
+        return;
+      case read_state::paused:
+      case read_state::idle:
+        rstate_ = read_state::idle;
+        if (state_ == conn_state::active) arm_read();
+        return;
+      case read_state::reading:
+      case read_state::eof:
+        return;
+    }
   });
 }
 
 void connection::arm_read() {
-  if (!connected_ || eof_ || reading_ || read_paused_) return;
-  reading_ = true;
-  const std::uint64_t generation = ++read_generation_;
+  if (state_ != conn_state::active) return;
+  if (rstate_ != read_state::idle) return;
+  rstate_ = read_state::reading;
   auto self = shared_from_this();
+
+  const std::uint64_t generation = ++read_generation_;
   auto timed_out = std::make_shared<bool>(false);
+  read_timeout_timer_.expires_after(read_timeout_);
+  read_timeout_timer_.async_wait(
+      [this, self, timed_out, generation](std::error_code ec) {
+        if (ec) return;
+        if (state_ != conn_state::active) return;
+        if (rstate_ != read_state::reading &&
+            rstate_ != read_state::reading_paused) {
+          return;
+        }
+        if (generation != read_generation_) return;
+        *timed_out = true;
+        self->read_cancel_sig_.emit(asio::cancellation_type::terminal);
+      });
 
-  read_timedout_timer_.expires_after(read_timeout_);
-  read_timedout_timer_.async_wait([this, self, timed_out, generation](
-                                       std::error_code ec) {
-    if (!ec && connected_ && reading_ && generation == read_generation_) {
-      *timed_out = true;
-      self->read_cancel_sig_.emit(asio::cancellation_type::terminal);
-    }
-  });
-
-  input_.ensure_writeable(kInputBufferSize);
+  input_.prepare(kInputBufferSize);
   socket_.async_read_some(
       asio::buffer(input_.write_data(), input_.writable()),
       asio::bind_cancellation_slot(
           read_cancel_sig_.slot(),
           [this, self, timed_out](const std::error_code& ec, std::size_t n) {
-            read_timedout_timer_.cancel();
-            reading_ = false;
-            if (!connected_) {
+            read_timeout_timer_.cancel();
+            if (rstate_ == read_state::reading) {
+              rstate_ = read_state::idle;
+            } else if (rstate_ == read_state::reading_paused) {
+              rstate_ = read_state::paused;
+            }
+            if (state_ != conn_state::active) {
               return;
             }
             if (ec || n == 0) {
               handle_error(io_direction::read, ec, n, *timed_out);
               return;
             }
-            input_.has_written(n);
+            input_.commit(n);
             parse_frame();
-            if (connected_ && !read_paused_ && !eof_) {
+            if (state_ == conn_state::active &&
+                rstate_ == read_state::idle) {
               arm_read();
             }
           }));
@@ -227,20 +270,32 @@ void connection::parse_stream(const frame::header& fhdr,
 }
 
 void connection::arm_write(std::string msg) {
-  if (!connected_ || write_shutdown_requested_ || msg.empty()) return;
+  if (state_ != conn_state::active) return;
+  if (wstate_ != write_state::idle &&
+      wstate_ != write_state::writing) {
+    return;
+  }
+  if (msg.empty()) return;
   out_bytes_ += msg.size();
   out_queue_.push_back(std::make_shared<std::string>(std::move(msg)));
-  if (out_bytes_ > highwater_mark_) {
-    if (on_highwater_) {
-      on_highwater_(shared_from_this(), out_bytes_);
-    }
+  if (on_highwater_ && (out_bytes_ > highwater_mark_)) {
+    on_highwater_(shared_from_this(), out_bytes_);
   }
-  if (connected_ && !writing_) handle_write();
+  if (state_ == conn_state::active && wstate_ == write_state::idle) {
+    handle_write();
+  }
 }
 
 void connection::handle_write() {
-  if (!connected_ || writing_ || out_queue_.empty()) return;
-  writing_ = true;
+  if (state_ != conn_state::active) return;
+  if (wstate_ != write_state::idle &&
+      wstate_ != write_state::shutdown_pending) {
+    return;
+  }
+  if (out_queue_.empty()) return;
+  wstate_ = wstate_ == write_state::shutdown_pending
+                ? write_state::writing_shutdown_pending
+                : write_state::writing;
   auto self = shared_from_this();
 
   std::vector<std::shared_ptr<std::string>> pinned;
@@ -253,13 +308,17 @@ void connection::handle_write() {
   }
   asio::async_write(
       socket_, bufs,
-      [this, self, pinned = std::move(pinned)](
-          const std::error_code& ec, std::size_t bytes_transferred) {
-        writing_ = false;
-        if (!connected_) return;
-
+      [this, self, pinned = std::move(pinned)](const std::error_code& ec,
+                                               std::size_t bytes_transferred) {
+        if (wstate_ == write_state::writing) {
+          wstate_ = write_state::idle;
+        } else if (wstate_ == write_state::writing_shutdown_pending) {
+          wstate_ = write_state::shutdown_pending;
+        }
+        if (state_ != conn_state::active) return;
+        const std::size_t bytes_before = out_bytes_;
         consume_output(bytes_transferred);
-
+        const std::size_t bytes_after = out_bytes_;
         if (ec) {
           handle_error(io_direction::write, ec, bytes_transferred);
           return;
@@ -268,65 +327,28 @@ void connection::handle_write() {
           handle_error(io_direction::write, ec, 0);
           return;
         }
-
-        if (read_paused_ && out_bytes_ < highwater_mark_) {
-          if (on_highwater_) {
-            on_highwater_(self, out_bytes_);
-          }
+        const std::size_t low_water = highwater_mark_ / 2;
+        if (on_highwater_ &&
+            (rstate_ == read_state::paused ||
+             rstate_ == read_state::reading_paused) &&
+            bytes_before > low_water && bytes_after <= low_water) {
+          on_highwater_(self, out_bytes_);
         }
-        if (!connected_) return;
-
+        if (state_ != conn_state::active) return;
         if (!out_queue_.empty()) {
           handle_write();
           return;
         }
-        shutdown_write();
+        if (wstate_ == write_state::shutdown_pending) {
+          shutdown_write();
+        }
         if (on_write_complete_) {
           on_write_complete_(self);
         }
+        if (state_ == conn_state::active) {
+          maybe_finish_close();
+        }
       });
-}
-
-void connection::handle_error(io_direction direction, const std::error_code& ec,
-                              std::size_t bytes_transferred,
-                              bool read_timed_out) {
-  if (!connected_) return;
-
-  if (direction == io_direction::read) {
-    if (read_timed_out || ec == asio::error::eof ||
-        (!ec && bytes_transferred == 0)) {
-      handle_close();
-      return;
-    }
-  } else if (ec == asio::error::eof) {
-    force_close_on_loop();
-    return;
-  }
-
-  if (is_transient_error(ec)) {
-    if (direction == io_direction::read) {
-      arm_read();
-    } else if (!out_queue_.empty()) {
-      handle_write();
-    } else {
-      shutdown_write();
-      if (on_write_complete_) on_write_complete_(shared_from_this());
-    }
-    return;
-  }
-
-  // Cancellation from force_close() or final cleanup is ignored by the
-  // connected_ guard above. Any other abort while connected leaves the socket
-  // state uncertain.
-  force_close_on_loop();
-}
-
-void connection::handle_close() {
-  finalize_connection();
-}
-
-void connection::force_close_on_loop() {
-  finalize_connection();
 }
 
 void connection::consume_output(std::size_t bytes) {
@@ -344,19 +366,86 @@ void connection::consume_output(std::size_t bytes) {
   }
 }
 
+void connection::handle_error(io_direction direction, const std::error_code& ec,
+                              std::size_t bytes_transferred,
+                              bool read_timed_out) {
+  if (state_ != conn_state::active) return;
+
+  // handle write error
+  if (direction == io_direction::write) {
+    if (ec) {
+      force_close_on_loop();
+      return;
+    }
+  }
+
+  // handle read error
+  if (direction == io_direction::read) {
+    if (read_timed_out) {
+      force_close_on_loop();
+      return;
+    }
+    if (ec == asio::error::eof || (!ec && bytes_transferred == 0)) {
+      handle_close();
+      return;
+    }
+    if (is_transient_error(ec)) {
+      arm_read();
+      return;
+    }
+  }
+
+  // Cancellation from force_close() or final cleanup is ignored by the
+  // closed-state guard above. Any other abort while connected leaves the
+  // socket state uncertain.
+  force_close_on_loop();
+}
+
+void connection::handle_close() {
+  if (state_ != conn_state::active) return;
+  if (rstate_ == read_state::eof) return;
+  rstate_ = read_state::eof;
+
+  switch (wstate_) {
+    case write_state::idle:
+      wstate_ = write_state::shutdown_pending;
+      break;
+    case write_state::writing:
+      wstate_ = write_state::writing_shutdown_pending;
+      break;
+    case write_state::shutdown_pending:
+    case write_state::writing_shutdown_pending:
+    case write_state::shutdown:
+      break;
+  }
+  maybe_finish_close();
+}
+
+void connection::maybe_finish_close() {
+  if (state_ != conn_state::active) return;
+  if (rstate_ != read_state::eof) return;
+  if (wstate_ == write_state::writing ||
+      wstate_ == write_state::writing_shutdown_pending) {
+    return;
+  }
+  if (!out_queue_.empty()) return;
+  shutdown_write();
+  finalize_connection();
+}
+
+void connection::force_close_on_loop() { finalize_connection(); }
+
 void connection::finalize_connection() {
-  if (!connected_) return;
+  if (state_ == conn_state::closed) return;
+  if (state_ == conn_state::idle) return;
   auto self = shared_from_this();
 
-  connected_ = false;
-  eof_ = true;
-  write_shutdown_requested_ = true;
-  write_shutdown_done_ = true;
-  reading_ = false;
-  writing_ = false;
+  state_ = conn_state::closed;
+  wstate_ = write_state::shutdown;
+  rstate_ = read_state::eof;
 
   std::error_code ignored;
-  read_timedout_timer_.cancel();
+  read_timeout_timer_.cancel();
   socket_.cancel(ignored);
   socket_.close(ignored);
 

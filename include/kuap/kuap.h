@@ -8,7 +8,7 @@
 #include <kuap/net/server.h>
 #include <kuap/stream.h>
 
-/// version of kuap.h
+/// KUAP protocol version.
 #define KUAP_VERSION 1L
 
 #endif  // !KEUNLAS_UNIVERSAL_APPLICATION_LAYER_PROTOCOL_H_

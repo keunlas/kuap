@@ -11,8 +11,7 @@ namespace kuap {
 /**
  * @brief A KUAP stream with an identifier, textual headers, and a body.
  *
- * Header keys are unique and stored in ascending order. The body is stored as a
- * std::string and is empty until data is assigned or appended.
+ * Header keys are unique and stored in ascending order.
  */
 class stream {
  public:
@@ -22,121 +21,50 @@ class stream {
   /// A single key-value header entry.
   using header_entry = header_map::value_type;
 
-  /**
-   * @brief Constructs an empty stream with the given identifier.
-   *
-   * @param id Stream identifier.
-   */
+  /// Constructs an empty stream with the given identifier.
   stream(uint32_t id);
 
-  /**
-   * @brief Constructs a stream from an identifier, headers, and a body.
-   *
-   * @param id Stream identifier.
-   * @param hdrs Initial headers.
-   * @param body Initial body contents.
-   */
+  /// Constructs a stream with an identifier, headers, and body.
   stream(uint32_t id, const header_map& hdrs, std::string body);
 
-  /**
-   * @brief Constructs a stream from an identifier, serialized headers, and a
-   *        body.
-   *
-   * @param id Stream identifier.
-   * @param hdrs Header text containing 'Key: Value' entries separated by CRLF.
-   * @param body Initial body contents.
-   */
+  /// Constructs a stream from serialized CRLF headers and a body.
   stream(uint32_t id, std::string_view hdrs, std::string body);
 
-  /**
-   * @brief Returns the stream identifier.
-   *
-   * @return Stream identifier.
-   */
+  /// Returns the stream identifier.
   uint32_t id() const noexcept;
 
-  /**
-   * @brief Returns the stream headers.
-   *
-   * @return Constant reference to the header map.
-   */
+  /// Returns the stream headers.
   const header_map& headers() const noexcept;
 
-  /**
-   * @brief Returns the stream body.
-   *
-   * @return Constant reference to the body string.
-   */
-  const std::string& body() const noexcept;
-
-  /**
-   * @brief Serializes all headers in 'Key: Value' format.
-   *
-   * Each header is followed by CRLF and headers are emitted in ascending key
-   * order.
-   *
-   * @return Serialized header text.
-   */
+  /// Serializes headers in ascending key order with CRLF line endings.
   std::string headers_stream() const;
 
-  /**
-   * @brief Inserts a header entry or replaces an existing value.
-   *
-   * @param hdr Header entry to insert or assign.
-   */
+  /// Returns the stream body.
+  const std::string& body() const noexcept;
+
+  /// Inserts or replaces a header entry.
   void append_header(const header_entry& hdr);
 
-  /**
-   * @brief Inserts a header or replaces an existing value.
-   *
-   * @param key Header name.
-   * @param value Header value.
-   */
+  /// Inserts or replaces a header value by key.
   void append_header(const std::string& key, std::string value);
 
-  /**
-   * @brief Merges header entries into the stream.
-   *
-   * Incoming values replace existing values with the same key.
-   *
-   * @param hdrs Header entries to merge.
-   */
+  /// Merges headers, replacing values with duplicate keys.
   void append_headers(header_map hdrs);
 
-  /**
-   * @brief Parses and merges header text into the stream.
-   *
-   * @param hdrs Header text containing 'Key: Value' entries separated by CRLF.
-   */
+  /// Parses and merges CRLF-separated 'Key: Value' headers.
   void append_headers(std::string_view hdrs);
 
-  /**
-   * @brief Replaces the stream body.
-   *
-   * @param body New body contents.
-   */
+  /// Replaces the stream body.
   void set_body(std::string body);
 
-  /**
-   * @brief Appends bytes to the stream body.
-   *
-   * @param body Bytes to append.
-   */
+  /// Appends bytes to the stream body.
   void append_body(std::string_view body);
 
  private:
-  /**
-   * @brief Parses 'Key: Value' header text into a map.
-   *
-   * Entries are separated by CRLF. Surrounding whitespace is trimmed from keys
-   * and values. Empty lines, lines without a colon, and entries with empty
-   * keys are ignored. If a key appears more than once, the last value wins.
-   *
-   * @param hdrs Header text to parse.
-   * @return Map containing the parsed headers.
-   */
+  /// Parses CRLF-separated 'Key: Value' header lines.
   static header_map parse_headers(std::string_view hdrs);
 
+ private:
   /// Stream identifier.
   uint32_t id_;
 

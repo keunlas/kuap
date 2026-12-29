@@ -4,146 +4,91 @@
 #include <kuap/frame.h>
 
 #include <cstddef>
+#include <numeric>
+#include <string>
 #include <system_error>
-#include <vector>
 
 namespace kuap {
 
-/**
- * @brief A contiguous byte buffer with independent read and write positions.
- *
- * The buffer reserves kCheapPrepend bytes before the readable region and keeps
- * live data in the range [reader_index_, writer_index_). Consumed bytes remain
- * available for reuse when the buffer is compacted.
- */
 class buffer {
  public:
-  /// Number of bytes reserved at the front of the buffer for prepending data.
+  /// Bytes reserved before the readable region for prepending.
   static constexpr std::size_t kCheapPrepend = KUAP_FRAME_HEADER_LENGTH;
+  /// Default initial capacity in bytes.
+  static constexpr std::size_t kInitialSize = 4096UL;
+  /// Default maximum capacity in bytes.
+  static constexpr std::size_t kMaxSize = std::numeric_limits<size_t>::max();
 
-  /// Default number of writable bytes allocated at construction.
-  static constexpr std::size_t kInitialSize = 1024UL;
+  /// Constructs a buffer with init_size writable bytes and max_size capacity.
+  explicit buffer(std::size_t init_size = kInitialSize,
+                  std::size_t max_size = kMaxSize)
+      : data_(kCheapPrepend + init_size, '\0'),
+        r_idx_(kCheapPrepend),
+        w_idx_(kCheapPrepend),
+        max_size_(max_size) {}
 
-  /**
-   * @brief Constructs a buffer with the specified initial writable capacity.
-   *
-   * @param init_size Number of writable bytes allocated after the reserved
-   *                  prepend space.
-   */
-  explicit buffer(std::size_t init_size = kInitialSize);
+  /// Returns a pointer to the readable bytes.
+  const char* read_data() const noexcept { return begin_read(); }
 
-  /**
-   * @brief Returns a pointer to the first readable byte.
-   *
-   * @return A read-only pointer to the readable data.
-   */
-  const char* read_data() const noexcept;
+  /// Returns the number of readable bytes.
+  std::size_t readable() const noexcept { return w_idx_ - r_idx_; }
 
-  /**
-   * @brief Returns the number of unread bytes in the buffer.
-   *
-   * @return Number of bytes available for reading.
-   */
-  std::size_t readable() const noexcept;
+  /// Returns a pointer to the writable region.
+  char* write_data() noexcept { return begin_write(); }
 
-  /**
-   * @brief Advances the read position by the specified number of bytes.
-   *
-   * @param len Number of bytes to consume.
-   * @return An empty error code on success, or
-   *         std::errc::invalid_argument if len exceeds readable().
-   */
+  /// Returns the number of writable bytes.
+  std::size_t writable() const noexcept { return data_.size() - w_idx_; }
+
+  /// Returns the end of the prependable region.
+  char* prepend_end() noexcept { return begin_read(); }
+
+  /// Returns the number of bytes available before the readable region.
+  std::size_t prependable() const noexcept { return r_idx_; }
+
+  /// Advances the read index by len or returns invalid_argument.
   std::error_code consume(std::size_t len) noexcept;
 
   /**
-   * @brief Returns a pointer to the beginning of the writable region.
+   * @brief Ensures len writable bytes are available, compacting or growing.
    *
-   * @return A pointer to the first writable byte.
+   * @return An empty code on success, or invalid_argument if len cannot fit
+   *         within max_size.
    */
-  char* write_data() noexcept;
+  std::error_code prepare(std::size_t len);
 
-  /**
-   * @brief Returns the number of bytes available in the writable region.
-   *
-   * @return Number of contiguous bytes that can be written without resizing.
-   */
-  std::size_t writable() const noexcept;
+  /// Advances the write index by len or returns invalid_argument.
+  std::error_code commit(std::size_t len) noexcept;
 
-  /**
-   * @brief Ensures that at least len contiguous writable bytes are available.
-   *
-   * Reclaims consumed space when possible; otherwise, grows the internal
-   * storage.
-   *
-   * @param len Number of contiguous writable bytes required.
-   */
-  void ensure_writeable(std::size_t len);
+  /// Appends len bytes, growing or compacting storage as needed.
+  std::error_code append(const void* data, std::size_t len);
 
-  /**
-   * @brief Commits len bytes that were written directly to write_data().
-   *
-   * Call this after writing into the writable region to make the bytes
-   * available for reading.
-   *
-   * @param len Number of bytes written.
-   * @return An empty error code on success, or
-   *         std::errc::invalid_argument if len exceeds writable().
-   */
-  std::error_code has_written(std::size_t len);
-
-  /**
-   * @brief Appends len bytes to the end of the readable data.
-   *
-   * @param data Pointer to the bytes to append.
-   * @param len Number of bytes to append.
-   */
-  void append(const void* data, std::size_t len);
-
-  /**
-   * @brief Returns the number of reserved bytes before the readable region.
-   *
-   * @return Number of bytes available before read_data().
-   */
-  std::size_t prependable() const noexcept;
-
-  /**
-   * @brief Discards all buffered data and resets the buffer positions.
-   *
-   * Replaces the backing storage with a writable region of init_size bytes
-   * after the reserved prepend space.
-   *
-   * @param init_size Number of writable bytes allocated after the reserved
-   *                  prepend space.
-   */
-  void clear(std::size_t init_size = kInitialSize);
+  /// Resets storage to init_size writable bytes and sets max_size.
+  void clear(std::size_t init_size = kInitialSize,
+             std::size_t max_size = kMaxSize);
 
  private:
   /// Returns a pointer to the start of the internal storage.
-  char* begin_data() noexcept;
-
+  char* begin_data() noexcept { return data_.data(); }
   /// Returns a read-only pointer to the start of the internal storage.
-  const char* begin_data() const noexcept;
-
+  const char* begin_data() const noexcept { return data_.data(); }
   /// Returns a pointer to the current write position.
-  char* begin_write() noexcept;
-
+  char* begin_write() noexcept { return begin_data() + w_idx_; }
   /// Returns a read-only pointer to the current write position.
-  const char* begin_write() const noexcept;
-
+  const char* begin_write() const noexcept { return begin_data() + w_idx_; }
   /// Returns a pointer to the current read position.
-  char* begin_read() noexcept;
-
+  char* begin_read() noexcept { return begin_data() + r_idx_; }
   /// Returns a read-only pointer to the current read position.
-  const char* begin_read() const noexcept;
+  const char* begin_read() const noexcept { return begin_data() + r_idx_; }
 
+ private:
   /// Backing storage for the buffer.
-  std::vector<char> data_;
-
+  std::string data_;
   /// Index of the first readable byte in data_.
-  std::size_t reader_index_;
-
+  std::size_t r_idx_;
   /// Index of the next byte to write in data_.
-  std::size_t writer_index_;
+  std::size_t w_idx_;
+  /// Maximum backing capacity in bytes.
+  std::size_t max_size_;
 };
 
 }  // namespace kuap

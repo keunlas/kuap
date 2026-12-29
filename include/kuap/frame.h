@@ -49,8 +49,7 @@ namespace kuap::frame {
 /**
  * @brief Header of a KUAP frame.
  *
- * The serialized header is fixed at 9 bytes. Multi-byte integer fields use
- * network byte order (big-endian) on the wire.
+ * Serialized as 9 bytes with multi-byte fields in network byte order.
  */
 struct header {
   /// Length of the frame body in bytes.
@@ -62,75 +61,31 @@ struct header {
   /// Identifier of the stream to which this frame belongs.
   uint32_t stream_id;
 
-  /**
-   * @brief Serializes the header into a network-order byte string.
-   *
-   * @return A 9-byte header string, or an empty string if serialization fails.
-   */
+  /// Serializes to a 9-byte string, or returns empty on error.
   std::string to_nstream() const;
 
-  /**
-   * @brief Serializes the header into a string.
-   *
-   * The string is resized to KUAP_FRAME_HEADER_LENGTH before writing.
-   *
-   * @param nstr Output string that receives the encoded header.
-   * @return An empty error code on success, or an error code on failure.
-   */
+  /// Serializes into nstr as 9 bytes and returns any error.
   std::error_code to_nstream(std::string& nstr) const;
 
   /**
-   * @brief Serializes the header into a caller-provided buffer.
+   * @brief Serializes the header into buf.
    *
-   * @param buf Output buffer with room for at least
-   *            KUAP_FRAME_HEADER_LENGTH bytes.
-   * @param len Size of buf in bytes.
-   * @return An empty error code on success, or
-   *         std::errc::invalid_argument if buf is null,
-   *         std::errc::result_out_of_range if len is smaller than
-   *         KUAP_FRAME_HEADER_LENGTH, or std::errc::value_too_large if
-   *         body_len exceeds KUAP_FRAME_PAYLOAD_MAX_SIZE.
+   * @return An empty code on success, std::errc::invalid_argument for a null
+   *         buf, std::errc::result_out_of_range if len is too small, or
+   *         std::errc::value_too_large if body_len exceeds the payload limit.
    */
   std::error_code to_nstream(void* buf, std::size_t len) const noexcept;
 
-  /**
-   * @brief Parses the header from network-order bytes.
-   *
-   * @param nstr Input bytes containing the encoded header.
-   * @return An empty error code on success, or
-   *         std::errc::invalid_argument if fewer than
-   *         KUAP_FRAME_HEADER_LENGTH bytes are provided.
-   */
+  /// Parses network-order bytes; returns invalid_argument if too short.
   std::error_code from_nstream(std::string_view nstr) noexcept;
 
-  /**
-   * @brief Parses the header from a caller-provided byte buffer.
-   *
-   * @param buf Pointer to the encoded header bytes.
-   * @param len Number of available bytes in buf.
-   * @return An empty error code on success, or
-   *         std::errc::invalid_argument if buf is null or len is smaller
-   *         than KUAP_FRAME_HEADER_LENGTH.
-   */
+  /// Parses len bytes; returns invalid_argument if buf is null or short.
   std::error_code from_nstream(const void* buf, std::size_t len) noexcept;
 
-  /**
-   * @brief Parses a header from a network-order byte string.
-   *
-   * @param nstr Input bytes containing the encoded header.
-   * @param ec Receives the parse result.
-   * @return The parsed header, or a value-initialized header if parsing fails.
-   */
+  /// Parses a header and reports status in ec; returns {} on failure.
   static header parse(std::string_view nstr, std::error_code& ec) noexcept;
 
-  /**
-   * @brief Parses a header from a caller-provided byte buffer.
-   *
-   * @param buf Pointer to the encoded header bytes.
-   * @param len Number of available bytes in buf.
-   * @param ec Receives the parse result.
-   * @return The parsed header, or a value-initialized header if parsing fails.
-   */
+  /// Parses buf and reports status in ec; returns {} on failure.
   static header parse(const void* buf, std::size_t len,
                       std::error_code& ec) noexcept;
 };

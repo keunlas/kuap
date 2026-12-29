@@ -6,7 +6,6 @@
 #include <utility>
 
 namespace {
-
 std::string_view trim(std::string_view value) {
   while (!value.empty() &&
          std::isspace(static_cast<unsigned char>(value.front()))) {
@@ -18,7 +17,6 @@ std::string_view trim(std::string_view value) {
   }
   return value;
 }
-
 }  // namespace
 
 namespace kuap {
@@ -35,8 +33,6 @@ uint32_t stream::id() const noexcept { return id_; }
 
 const stream::header_map& stream::headers() const noexcept { return headers_; }
 
-const std::string& stream::body() const noexcept { return body_; }
-
 std::string stream::headers_stream() const {
   std::string header_text;
   for (const auto& [key, value] : headers_) {
@@ -44,6 +40,8 @@ std::string stream::headers_stream() const {
   }
   return header_text;
 }
+
+const std::string& stream::body() const noexcept { return body_; }
 
 void stream::append_header(const std::string& key, std::string value) {
   headers_.insert_or_assign(key, std::move(value));

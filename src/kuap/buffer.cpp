@@ -1,86 +1,52 @@
 #include <kuap/buffer.h>
 
-#include <algorithm>
+#include <cstring>
+
+#define EC_INVAL std::make_error_code(std::errc::invalid_argument)
 
 namespace kuap {
 
-buffer::buffer(std::size_t init_size)
-    : data_(kCheapPrepend + init_size),
-      reader_index_(kCheapPrepend),
-      writer_index_(kCheapPrepend) {}
-
-const char* buffer::read_data() const noexcept { return begin_read(); }
-
-std::size_t buffer::readable() const noexcept {
-  return writer_index_ - reader_index_;
-}
-
 std::error_code buffer::consume(std::size_t len) noexcept {
-  if (len > readable()) {
-    return std::make_error_code(std::errc::invalid_argument);
-  }
-  reader_index_ += len;
+  if (len > readable()) return EC_INVAL;
+  r_idx_ += len;
   return {};
 }
 
-char* buffer::write_data() noexcept { return begin_write(); }
-
-std::size_t buffer::writable() const noexcept {
-  return data_.size() - writer_index_;
-}
-
-void buffer::ensure_writeable(std::size_t len) {
-  if (len <= writable()) return;
+std::error_code buffer::prepare(std::size_t len) {
+  if (len <= writable()) return {};
+  if (len + kCheapPrepend > max_size_) return EC_INVAL;
   if (writable() + prependable() < len + kCheapPrepend) {
+    if (w_idx_ + len > max_size_) return EC_INVAL;
     // Grow the buffer so that len bytes are writable at the end.
-    data_.resize(writer_index_ + len);
+    data_.resize(w_idx_ + len);
   } else {
     // Reclaim consumed bytes by moving readable data to kCheapPrepend.
     std::size_t content_size = readable();
     std::copy(begin_read(), begin_write(), begin_data() + kCheapPrepend);
-    reader_index_ = kCheapPrepend;
-    writer_index_ = reader_index_ + content_size;
+    r_idx_ = kCheapPrepend;
+    w_idx_ = r_idx_ + content_size;
   }
 }
 
-std::error_code buffer::has_written(std::size_t len) {
-  if (len > writable()) {
-    return std::make_error_code(std::errc::invalid_argument);
-  }
-  writer_index_ += len;
+std::error_code buffer::commit(std::size_t len) noexcept {
+  if (len > writable()) return EC_INVAL;
+  w_idx_ += len;
   return {};
 }
 
-void buffer::append(const void* data, std::size_t len) {
-  ensure_writeable(len);
-  const char* d = static_cast<const char*>(data);
-  std::copy(d, d + len, begin_write());
-  writer_index_ += len;
+std::error_code buffer::append(const void* data, std::size_t len) {
+  if (auto ec = prepare(len); ec) return ec;
+  std::memcpy(write_data(), data, len);
+  w_idx_ += len;
+  return {};
 }
 
-std::size_t buffer::prependable() const noexcept { return reader_index_; }
-
-void buffer::clear(std::size_t init_size) {
-  std::vector<char> new_data(kCheapPrepend + init_size);
+void buffer::clear(std::size_t init_size, std::size_t max_size) {
+  std::string new_data(kCheapPrepend + init_size, '\0');
+  max_size_ = max_size;
   data_.swap(new_data);
-  reader_index_ = kCheapPrepend;
-  writer_index_ = kCheapPrepend;
-}
-
-char* buffer::begin_data() noexcept { return data_.data(); }
-
-const char* buffer::begin_data() const noexcept { return data_.data(); }
-
-char* buffer::begin_write() noexcept { return begin_data() + writer_index_; }
-
-const char* buffer::begin_write() const noexcept {
-  return begin_data() + writer_index_;
-}
-
-char* buffer::begin_read() noexcept { return begin_data() + reader_index_; }
-
-const char* buffer::begin_read() const noexcept {
-  return begin_data() + reader_index_;
+  r_idx_ = kCheapPrepend;
+  w_idx_ = kCheapPrepend;
 }
 
 }  // namespace kuap
