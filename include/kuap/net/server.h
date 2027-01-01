@@ -5,6 +5,7 @@
 #include <kuap/net/eventloop.h>
 
 #include <asio.hpp>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -71,6 +72,8 @@ class server {
   asio::cancellation_signal cancel_sig_{};
   /// Whether start() has been called.
   bool started_{false};
+  /// Whether accepting is still allowed.
+  std::atomic<bool> accepting_{false};
 
   /// State-change callback for accepted connections.
   connection_cb on_connection_{};

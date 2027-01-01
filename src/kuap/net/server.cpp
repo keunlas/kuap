@@ -28,11 +28,13 @@ void server::start() {
     if (started_) return;
     started_ = true;
     loop_pool_.start();
+    accepting_.store(true, std::memory_order_release);
     arm_accept();
   });
 }
 
 void server::stop() {
+  accepting_.store(false, std::memory_order_release);
   cancel_sig_.emit(asio::cancellation_type::terminal);
   asio::error_code ignored;
   acceptor_.cancel(ignored);
@@ -56,14 +58,24 @@ void server::set_on_write_complete(write_complete_cb cb) {
 }
 
 void server::arm_accept() {
+  if (!accepting_.load(std::memory_order_acquire)) return;
   auto l = loop_pool_.next_loop();
+  // Keep the pending socket owned by the accepting loop. Once accepted, move
+  // its native handle to a socket owned by l before handing it to connection.
+  // This keeps cancellation safe even when the worker pool is stopped first.
   acceptor_.async_accept(
-      asio::make_strand(l->io_ctx()),
       asio::bind_cancellation_slot(
           cancel_sig_.slot(),
           [this, l](const std::error_code& ec, asio::ip::tcp::socket sock) {
-            if (!ec) {
-              auto conn = std::make_shared<connection>(l, std::move(sock));
+            if (ec || !accepting_.load(std::memory_order_acquire)) return;
+            asio::ip::tcp::socket worker_socket(l->io_ctx());
+            asio::error_code assign_ec;
+            worker_socket.assign(asio::ip::tcp::v4(), sock.native_handle(),
+                                 assign_ec);
+            if (!assign_ec) {
+              sock.release();
+              auto conn =
+                  std::make_shared<connection>(l, std::move(worker_socket));
               on_connection_accepted(conn);
               arm_accept();
             }
