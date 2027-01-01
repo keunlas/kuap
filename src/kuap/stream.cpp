@@ -69,6 +69,8 @@ void stream::append_body(std::string_view body) {
   body_.append(body.data(), body.size());
 }
 
+void stream::reserve_body(std::size_t capacity) { body_.reserve(capacity); }
+
 stream::header_map stream::parse_headers(std::string_view hdrs) {
   header_map result;
   std::size_t offset = 0;

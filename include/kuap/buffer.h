@@ -27,6 +27,9 @@ class buffer {
         w_idx_(kCheapPrepend),
         max_size_(max_size) {}
 
+  /// Returns the number of bytes currently allocated by the backing string.
+  std::size_t capacity() const noexcept { return data_.capacity(); }
+
   /// Returns a pointer to the readable bytes.
   const char* read_data() const noexcept { return begin_read(); }
 

@@ -2,6 +2,7 @@
 #define KEUNLAS_UNIVERSAL_APPLICATION_LAYER_PROTOCOL_STREAM_H_
 
 #include <cstdint>
+#include <cstddef>
 #include <map>
 #include <string>
 #include <string_view>
@@ -59,6 +60,9 @@ class stream {
 
   /// Appends bytes to the stream body.
   void append_body(std::string_view body);
+
+  /// Reserves body storage for at least capacity bytes.
+  void reserve_body(std::size_t capacity);
 
  private:
   /// Parses CRLF-separated 'Key: Value' header lines.

@@ -84,4 +84,9 @@ header header::parse(const void* buf, std::size_t len,
   return hdr;
 }
 
+bool header::is_valid_type(uint8_t type) {
+  return type == KUAP_TYPE_DATA || type == KUAP_TYPE_HEADER ||
+         type == KUAP_TYPE_PING || type == KUAP_TYPE_PONG;
+}
+
 }  // namespace kuap::frame
