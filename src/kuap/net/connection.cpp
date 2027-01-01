@@ -1,7 +1,6 @@
 #include <kuap/net/connection.h>
 
 #include <exception>
-#include <format>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -49,17 +48,19 @@ namespace kuap::net {
 timepoint now() { return std::chrono::steady_clock::now(); }
 
 connection::connection(eventloop* loop, asio::ip::tcp::socket socket)
+    : connection(loop, std::make_shared<transport>(std::move(socket))) {}
+
+connection::connection(eventloop* loop,
+                       std::shared_ptr<transport_base> transport)
     : loop_(loop),
-      socket_(std::move(socket)),
+      transport_(std::move(transport)),
       read_timeout_(std::chrono::minutes(kReadTimeout)),
       read_timeout_timer_(loop_->io_ctx()),
+      shutdown_timeout_(std::chrono::seconds(kShutdownTimeout)),
+      shutdown_timeout_timer_(loop_->io_ctx()),
       highwater_mark_(kHighWaterSize),
       on_highwater_(default_highwater_cb) {
-  asio::error_code ec;
-  auto ep = socket_.remote_endpoint(ec);
-  if (!ec) {
-    peer_addr_ = std::format("{}:{}", ep.address().to_string(), ep.port());
-  }
+  peer_addr_ = transport_->peer_addr();
 }
 
 connection::~connection() { state_ = conn_state::closed; }
@@ -97,6 +98,15 @@ std::chrono::steady_clock::duration& connection::read_timeout() noexcept {
 const std::chrono::steady_clock::duration& connection::read_timeout()
     const noexcept {
   return read_timeout_;
+}
+
+std::chrono::steady_clock::duration& connection::shutdown_timeout() noexcept {
+  return shutdown_timeout_;
+}
+
+const std::chrono::steady_clock::duration& connection::shutdown_timeout()
+    const noexcept {
+  return shutdown_timeout_;
 }
 
 void connection::set_on_connection(connection_cb cb) {
@@ -146,6 +156,7 @@ void connection::shutdown() {
     if (state_ != conn_state::active) return;
     if (wstate_ == write_state::shutdown_pending ||
         wstate_ == write_state::writing_shutdown_pending ||
+        wstate_ == write_state::shutting_down ||
         wstate_ == write_state::shutdown) {
       return;
     }
@@ -167,9 +178,29 @@ void connection::shutdown_write() {
   if (state_ != conn_state::active) return;
   if (wstate_ != write_state::shutdown_pending) return;
   if (!out_queue_.empty()) return;
-  wstate_ = write_state::shutdown;
-  std::error_code ignored;
-  socket_.shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
+  // Wait for the transport shutdown (for example TLS close_notify) before
+  // finalizing the connection.
+  wstate_ = write_state::shutting_down;
+  auto self = shared_from_this();
+  shutdown_timeout_timer_.expires_after(shutdown_timeout_);
+  shutdown_timeout_timer_.async_wait([this, self](const std::error_code& ec) {
+    if (ec) return;
+    if (state_ != conn_state::active) return;
+    if (wstate_ != write_state::shutting_down) return;
+    force_close_on_loop();
+  });
+  transport_->async_shutdown_send([this, self](const std::error_code& ec) {
+    shutdown_timeout_timer_.cancel();
+    if (state_ != conn_state::active) return;
+    if (ec) {
+      force_close_on_loop();
+      return;
+    }
+    if (wstate_ == write_state::shutting_down) {
+      wstate_ = write_state::shutdown;
+    }
+    maybe_finish_close();
+  });
 }
 
 void connection::force_close() {
@@ -234,39 +265,37 @@ void connection::arm_read() {
         }
         if (generation != read_generation_) return;
         *timed_out = true;
-        self->read_cancel_sig_.emit(asio::cancellation_type::terminal);
+        transport_->cancel();
       });
 
   input_.prepare(kInputBufferSize);
-  socket_.async_read_some(
+  transport_->async_read_some(
       asio::buffer(input_.write_data(), input_.writable()),
-      asio::bind_cancellation_slot(
-          read_cancel_sig_.slot(),
-          [this, self, timed_out](const std::error_code& ec, std::size_t n) {
-            read_timeout_timer_.cancel();
-            if (rstate_ == read_state::reading) {
-              rstate_ = read_state::idle;
-            } else if (rstate_ == read_state::reading_paused) {
-              rstate_ = read_state::paused;
-            }
-            if (state_ != conn_state::active) {
-              input_.clear(0);
-              return;
-            }
-            if (ec || n == 0) {
-              handle_error(io_direction::read, ec, n, *timed_out);
-              return;
-            }
-            input_.commit(n);
-            if (streams_total_bytes_ + input_.readable() >= input_limit_) {
-              trigger_input_limit();
-              return;
-            }
-            parse_frame();
-            if (state_ == conn_state::active && rstate_ == read_state::idle) {
-              arm_read();
-            }
-          }));
+      [this, self, timed_out](const std::error_code& ec, std::size_t n) {
+        read_timeout_timer_.cancel();
+        if (rstate_ == read_state::reading) {
+          rstate_ = read_state::idle;
+        } else if (rstate_ == read_state::reading_paused) {
+          rstate_ = read_state::paused;
+        }
+        if (state_ != conn_state::active) {
+          input_.clear(0);
+          return;
+        }
+        if (ec || n == 0) {
+          handle_error(io_direction::read, ec, n, *timed_out);
+          return;
+        }
+        input_.commit(n);
+        if (streams_total_bytes_ + input_.readable() >= input_limit_) {
+          trigger_input_limit();
+          return;
+        }
+        parse_frame();
+        if (state_ == conn_state::active && rstate_ == read_state::idle) {
+          arm_read();
+        }
+      });
 }
 
 void connection::parse_frame() {
@@ -372,8 +401,8 @@ void connection::handle_write() {
     pinned.push_back(data_chunk);
     bufs.emplace_back(asio::buffer(*data_chunk));
   }
-  asio::async_write(
-      socket_, bufs,
+  transport_->async_write(
+      std::move(bufs),
       [this, self, pinned = std::move(pinned)](const std::error_code& ec,
                                                std::size_t bytes_transferred) {
         if (wstate_ == write_state::writing) {
@@ -483,6 +512,7 @@ void connection::handle_close() {
       break;
     case write_state::shutdown_pending:
     case write_state::writing_shutdown_pending:
+    case write_state::shutting_down:
     case write_state::shutdown:
       break;
   }
@@ -493,11 +523,18 @@ void connection::maybe_finish_close() {
   if (state_ != conn_state::active) return;
   if (rstate_ != read_state::eof) return;
   if (wstate_ == write_state::writing ||
-      wstate_ == write_state::writing_shutdown_pending) {
+      wstate_ == write_state::writing_shutdown_pending ||
+      wstate_ == write_state::shutting_down) {
     return;
   }
   if (!out_queue_.empty()) return;
-  shutdown_write();
+  if (wstate_ == write_state::idle) {
+    wstate_ = write_state::shutdown_pending;
+  }
+  if (wstate_ == write_state::shutdown_pending) {
+    shutdown_write();
+    return;
+  }
   finalize_connection();
 }
 
@@ -527,10 +564,10 @@ void connection::finalize_connection() {
   wstate_ = write_state::shutdown;
   rstate_ = read_state::eof;
 
-  std::error_code ignored;
   read_timeout_timer_.cancel();
-  socket_.cancel(ignored);
-  socket_.close(ignored);
+  shutdown_timeout_timer_.cancel();
+  transport_->cancel();
+  transport_->close();
 
   out_queue_.clear();
   out_bytes_ = 0;

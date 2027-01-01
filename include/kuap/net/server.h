@@ -8,8 +8,40 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <unordered_set>
 
 namespace kuap::net {
+
+/// Abstract server interface shared by plain and TLS servers.
+class server_base {
+ public:
+  /// Allows concrete servers to be destroyed through the base pointer.
+  virtual ~server_base() = default;
+
+  /// Starts accepting connections; repeated calls have no effect.
+  virtual void start() = 0;
+
+  /// Stops accepting and releases server resources.
+  virtual void stop() = 0;
+
+  /// Sets the connection-state callback for new connections.
+  virtual void set_on_connection(connection_cb cb) = 0;
+
+  /// Sets the complete-stream callback for new connections.
+  virtual void set_on_stream(stream_cb cb) = 0;
+
+  /// Sets the output high-water mark and callback for new connections.
+  virtual void set_on_highwater(std::size_t highwater_mark,
+                                highwater_cb cb) = 0;
+
+  /// Sets the input storage limit and callback for new connections.
+  virtual void set_on_input_limit(std::size_t input_limit,
+                                  input_limit_cb callback) = 0;
+
+  /// Sets the write-complete callback for new connections.
+  virtual void set_on_write_complete(write_complete_cb cb) = 0;
+};
 
 /**
  * @brief TCP server that accepts KUAP connections on worker event loops.
@@ -17,7 +49,7 @@ namespace kuap::net {
  * The acceptor runs on base_loop. Accepted sockets are assigned round-robin to
  * worker loops, or to base_loop when no worker threads are configured.
  */
-class server {
+class server final : public server_base {
  public:
   /**
    * @brief Binds and listens on the IPv4 wildcard address.
@@ -31,28 +63,29 @@ class server {
   server(eventloop* base_loop, uint16_t port, int n_threads = 0);
 
   /// Stops the server and releases its acceptor.
-  ~server();
+  ~server() override;
 
-  /// Starts worker threads and accepting; repeated calls have no effect.
-  void start();
+  /// @copydoc server_base::start
+  void start() override;
 
-  /// Cancels accepting, closes the acceptor, and stops worker threads.
-  void stop();
+  /// @copydoc server_base::stop
+  void stop() override;
 
-  /// Sets the state-change callback for newly accepted connections.
-  void set_on_connection(connection_cb cb);
+  /// @copydoc server_base::set_on_connection
+  void set_on_connection(connection_cb cb) override;
 
-  /// Sets the complete-stream callback for newly accepted connections.
-  void set_on_stream(stream_cb cb);
+  /// @copydoc server_base::set_on_stream
+  void set_on_stream(stream_cb cb) override;
 
-  /// Sets the high-water mark and callback for newly accepted connections.
-  void set_on_highwater(std::size_t highwater_mark, highwater_cb cb);
+  /// @copydoc server_base::set_on_highwater
+  void set_on_highwater(std::size_t highwater_mark, highwater_cb cb) override;
 
-  /// Sets the input storage limit and callback for newly accepted connections.
-  void set_on_input_limit(std::size_t input_limit, input_limit_cb callback);
+  /// @copydoc server_base::set_on_input_limit
+  void set_on_input_limit(std::size_t input_limit,
+                          input_limit_cb callback) override;
 
-  /// Sets the write-complete callback for newly accepted connections.
-  void set_on_write_complete(write_complete_cb cb);
+  /// @copydoc server_base::set_on_write_complete
+  void set_on_write_complete(write_complete_cb cb) override;
 
  private:
   /// Arms an asynchronous accept operation.
@@ -92,6 +125,11 @@ class server {
   input_limit_cb on_input_limit_{};
   /// Write-complete callback for accepted connections.
   write_complete_cb on_write_complete_{};
+
+  /// Protects active connection tracking.
+  std::mutex connections_mutex_;
+  /// Active connections accepted by this server.
+  std::unordered_set<connection_ptr> connections_;
 };
 
 }  // namespace kuap::net

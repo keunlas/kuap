@@ -4,6 +4,7 @@
 #include <kuap/buffer.h>
 #include <kuap/frame.h>
 #include <kuap/net/eventloop.h>
+#include <kuap/net/transport.h>
 #include <kuap/stream.h>
 
 #include <asio.hpp>
@@ -80,6 +81,8 @@ class connection : public std::enable_shared_from_this<connection> {
  public:
   /// Default idle time in minutes after which a pending read is cancelled.
   static constexpr std::size_t kReadTimeout = 10UL;
+  /// Default time in seconds after which a pending shutdown is aborted.
+  static constexpr std::size_t kShutdownTimeout = 10UL;
   /// Number of writable bytes reserved for each socket read.
   static constexpr std::size_t kInputBufferSize = 65536UL;
   /// Default queued output size above which the high-water callback fires.
@@ -90,6 +93,9 @@ class connection : public std::enable_shared_from_this<connection> {
  public:
   /// Constructs a connection bound to loop and takes ownership of socket.
   connection(eventloop* loop, asio::ip::tcp::socket socket);
+
+  /// Constructs a connection bound to loop and takes ownership of transport.
+  connection(eventloop* loop, std::shared_ptr<transport_base> transport);
 
   /// Destroys the connection and marks it disconnected.
   ~connection();
@@ -126,6 +132,12 @@ class connection : public std::enable_shared_from_this<connection> {
 
   /// Returns the read idle timeout.
   const std::chrono::steady_clock::duration& read_timeout() const noexcept;
+
+  /// Mutable shutdown timeout; affects only subsequently started shutdowns.
+  std::chrono::steady_clock::duration& shutdown_timeout() noexcept;
+
+  /// Returns the shutdown timeout.
+  const std::chrono::steady_clock::duration& shutdown_timeout() const noexcept;
 
   /// Sets the callback invoked on activation and close cleanup.
   void set_on_connection(connection_cb cb);
@@ -186,6 +198,7 @@ class connection : public std::enable_shared_from_this<connection> {
     writing,
     shutdown_pending,
     writing_shutdown_pending,
+    shutting_down,
     shutdown,
   };
 
@@ -244,8 +257,8 @@ class connection : public std::enable_shared_from_this<connection> {
   eventloop* loop_;
   /// Peer address captured at construction.
   std::string peer_addr_;
-  /// Asynchronous TCP socket.
-  asio::ip::tcp::socket socket_;
+  /// Transport that owns the socket.
+  std::shared_ptr<transport_base> transport_;
 
   /// Current connection lifecycle state.
   conn_state state_{conn_state::idle};
@@ -258,8 +271,6 @@ class connection : public std::enable_shared_from_this<connection> {
   std::chrono::steady_clock::duration read_timeout_;
   /// Timer that cancels reads exceeding read_timeout_.
   asio::steady_timer read_timeout_timer_;
-  /// Cancellation signal for pending reads.
-  asio::cancellation_signal read_cancel_sig_{};
   /// Generation of the current read used to reject stale timeouts.
   std::uint64_t read_generation_{0};
   /// Input buffer for incoming frames.
@@ -273,6 +284,10 @@ class connection : public std::enable_shared_from_this<connection> {
   /// Whether the input limit has triggered.
   bool input_limit_triggered_{false};
 
+  /// Time after which a pending shutdown is aborted.
+  std::chrono::steady_clock::duration shutdown_timeout_;
+  /// Timer that aborts shutdown exceeding shutdown_timeout_.
+  asio::steady_timer shutdown_timeout_timer_;
   /// Output chunks; shared ownership keeps in-flight data alive.
   std::deque<std::shared_ptr<std::string>> out_queue_{};
   /// Total number of bytes currently queued for output.

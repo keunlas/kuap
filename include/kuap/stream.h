@@ -1,8 +1,8 @@
 #ifndef KEUNLAS_UNIVERSAL_APPLICATION_LAYER_PROTOCOL_STREAM_H_
 #define KEUNLAS_UNIVERSAL_APPLICATION_LAYER_PROTOCOL_STREAM_H_
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>

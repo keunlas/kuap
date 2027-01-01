@@ -1,6 +1,8 @@
 #include <kuap/net/server.h>
 
+#include <mutex>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 namespace kuap::net {
@@ -39,6 +41,18 @@ void server::stop() {
   asio::error_code ignored;
   acceptor_.cancel(ignored);
   acceptor_.close(ignored);
+
+  {
+    std::unordered_set<connection_ptr> to_close;
+    {
+      std::lock_guard<std::mutex> lock(connections_mutex_);
+      to_close.swap(connections_);
+    }
+    for (auto& conn : to_close) {
+      conn->force_close();
+    }
+  }
+
   loop_pool_.stop();
 }
 
@@ -73,6 +87,14 @@ void server::arm_accept() {
       cancel_sig_.slot(),
       [this, l](const std::error_code& ec, asio::ip::tcp::socket sock) {
         if (ec || !accepting_.load(std::memory_order_acquire)) return;
+
+        if (l == base_loop_) {
+          auto conn = std::make_shared<connection>(l, std::move(sock));
+          arm_accept();
+          on_connection_accepted(conn);
+          return;
+        }
+
         asio::ip::tcp::socket worker_socket(l->io_ctx());
         asio::error_code assign_ec;
         worker_socket.assign(asio::ip::tcp::v4(), sock.native_handle(),
@@ -106,9 +128,16 @@ void server::on_connection_accepted(const connection_ptr& conn) {
   }
   conn->set_on_close(
       [this](const connection_ptr& conn) { on_connection_close(conn); });
+  {
+    std::lock_guard<std::mutex> lock(connections_mutex_);
+    connections_.insert(conn);
+  }
   conn->start();
 }
 
-void server::on_connection_close(const connection_ptr& conn) {}
+void server::on_connection_close(const connection_ptr& conn) {
+  std::lock_guard<std::mutex> lock(connections_mutex_);
+  connections_.erase(conn);
+}
 
 }  // namespace kuap::net
