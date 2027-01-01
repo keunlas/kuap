@@ -48,6 +48,9 @@ class server {
   /// Sets the high-water mark and callback for newly accepted connections.
   void set_on_highwater(std::size_t highwater_mark, highwater_cb cb);
 
+  /// Sets the input storage limit and callback for newly accepted connections.
+  void set_on_input_limit(std::size_t input_limit, input_limit_cb callback);
+
   /// Sets the write-complete callback for newly accepted connections.
   void set_on_write_complete(write_complete_cb cb);
 
@@ -83,6 +86,10 @@ class server {
   std::size_t highwater_mark_{connection::kHighWaterSize};
   /// High-water callback for accepted connections.
   highwater_cb on_highwater_{};
+  /// Input storage limit for accepted connections.
+  std::size_t input_limit_{connection::kInputLimit};
+  /// Input-limit callback for accepted connections.
+  input_limit_cb on_input_limit_{};
   /// Write-complete callback for accepted connections.
   write_complete_cb on_write_complete_{};
 };

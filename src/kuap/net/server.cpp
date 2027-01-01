@@ -53,6 +53,12 @@ void server::set_on_highwater(std::size_t highwater_mark, highwater_cb cb) {
   on_highwater_ = std::move(cb);
 }
 
+void server::set_on_input_limit(std::size_t input_limit,
+                                input_limit_cb callback) {
+  input_limit_ = input_limit;
+  on_input_limit_ = std::move(callback);
+}
+
 void server::set_on_write_complete(write_complete_cb cb) {
   on_write_complete_ = std::move(cb);
 }
@@ -63,23 +69,21 @@ void server::arm_accept() {
   // Keep the pending socket owned by the accepting loop. Once accepted, move
   // its native handle to a socket owned by l before handing it to connection.
   // This keeps cancellation safe even when the worker pool is stopped first.
-  acceptor_.async_accept(
-      asio::bind_cancellation_slot(
-          cancel_sig_.slot(),
-          [this, l](const std::error_code& ec, asio::ip::tcp::socket sock) {
-            if (ec || !accepting_.load(std::memory_order_acquire)) return;
-            asio::ip::tcp::socket worker_socket(l->io_ctx());
-            asio::error_code assign_ec;
-            worker_socket.assign(asio::ip::tcp::v4(), sock.native_handle(),
-                                 assign_ec);
-            if (!assign_ec) {
-              sock.release();
-              auto conn =
-                  std::make_shared<connection>(l, std::move(worker_socket));
-              on_connection_accepted(conn);
-              arm_accept();
-            }
-          }));
+  acceptor_.async_accept(asio::bind_cancellation_slot(
+      cancel_sig_.slot(),
+      [this, l](const std::error_code& ec, asio::ip::tcp::socket sock) {
+        if (ec || !accepting_.load(std::memory_order_acquire)) return;
+        asio::ip::tcp::socket worker_socket(l->io_ctx());
+        asio::error_code assign_ec;
+        worker_socket.assign(asio::ip::tcp::v4(), sock.native_handle(),
+                             assign_ec);
+        if (!assign_ec) {
+          sock.release();
+          auto conn = std::make_shared<connection>(l, std::move(worker_socket));
+          on_connection_accepted(conn);
+          arm_accept();
+        }
+      }));
 }
 
 void server::on_connection_accepted(const connection_ptr& conn) {
@@ -93,6 +97,9 @@ void server::on_connection_accepted(const connection_ptr& conn) {
     conn->set_on_highwater(highwater_mark_, on_highwater_);
   } else {
     conn->highwater_mark() = highwater_mark_;
+  }
+  if (on_input_limit_) {
+    conn->set_on_input_limit(input_limit_, on_input_limit_);
   }
   if (on_write_complete_) {
     conn->set_on_write_complete(on_write_complete_);

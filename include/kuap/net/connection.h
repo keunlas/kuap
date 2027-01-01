@@ -44,6 +44,14 @@ using connection_cb = std::function<void(const connection_ptr&)>;
  */
 using highwater_cb = std::function<void(const connection_ptr&, std::size_t)>;
 
+/**
+ * @brief Callback invoked when input storage reaches or would exceed its limit.
+ *
+ * Receives the connection and its current input byte occupancy. The connection
+ * closes after the callback returns.
+ */
+using input_limit_cb = std::function<void(const connection_ptr&, std::size_t)>;
+
 /// Callback invoked when a connection closes.
 using close_cb = std::function<void(const connection_ptr&)>;
 
@@ -65,6 +73,8 @@ using stream_cb =
  * Reads KUAP frames, reassembles HEADER and DATA frames by stream ID, and
  * emits completed streams. It must be owned by a std::shared_ptr because
  * asynchronous operations retain a shared_from_this() reference.
+ * If a callback throws while the connection is active, the connection is
+ * closed before the exception propagates.
  */
 class connection : public std::enable_shared_from_this<connection> {
  public:
@@ -74,6 +84,8 @@ class connection : public std::enable_shared_from_this<connection> {
   static constexpr std::size_t kInputBufferSize = 65536UL;
   /// Default queued output size above which the high-water callback fires.
   static constexpr std::size_t kHighWaterSize = 64UL * 1024UL * 1024UL;
+  /// Default maximum input storage size in bytes.
+  static constexpr std::size_t kInputLimit = 64UL * 1024UL * 1024UL;
 
  public:
   /// Constructs a connection bound to loop and takes ownership of socket.
@@ -100,6 +112,15 @@ class connection : public std::enable_shared_from_this<connection> {
   /// Returns the high-water mark in bytes.
   const std::size_t& highwater_mark() const noexcept;
 
+  /// Returns true once input storage has reached or exceeded its limit.
+  bool is_input_limit() const noexcept;
+
+  /// Returns a mutable reference to the input storage limit in bytes.
+  std::size_t& input_limit() noexcept;
+
+  /// Returns the input storage limit in bytes.
+  const std::size_t& input_limit() const noexcept;
+
   /// Mutable read idle timeout; affects only subsequently armed reads.
   std::chrono::steady_clock::duration& read_timeout() noexcept;
 
@@ -117,6 +138,9 @@ class connection : public std::enable_shared_from_this<connection> {
 
   /// Sets the output high-water mark and callback.
   void set_on_highwater(std::size_t highwater_mark, highwater_cb cb);
+
+  /// Sets the input storage limit and limit callback.
+  void set_on_input_limit(std::size_t input_limit, input_limit_cb callback);
 
   /// Sets the callback invoked when all queued output is written.
   void set_on_write_complete(write_complete_cb cb);
@@ -165,6 +189,16 @@ class connection : public std::enable_shared_from_this<connection> {
     shutdown,
   };
 
+  /// Input stream plus the storage amounts charged to it.
+  struct stream_entry {
+    explicit stream_entry(std::uint32_t stream_id) : value(stream_id) {}
+
+    /// Reassembled incoming stream.
+    kuap::stream value;
+    /// Accumulated DATA and HEADER body bytes in streams_total_bytes_.
+    std::size_t bytes{0};
+  };
+
   /// Arms an asynchronous read when allowed.
   void arm_read();
 
@@ -199,6 +233,9 @@ class connection : public std::enable_shared_from_this<connection> {
   /// Forces close on the event loop.
   void force_close_on_loop();
 
+  /// Invokes the input-limit callback once and then closes the connection.
+  void trigger_input_limit();
+
   /// Performs one-time cleanup and invokes final callbacks.
   void finalize_connection();
 
@@ -228,7 +265,13 @@ class connection : public std::enable_shared_from_this<connection> {
   /// Input buffer for incoming frames.
   buffer input_{kInputBufferSize};
   /// Partially assembled streams keyed by stream ID.
-  std::map<uint32_t, kuap::stream> streams_{};
+  std::map<uint32_t, stream_entry> streams_{};
+  /// Parsed DATA and HEADER body bytes retained in streams_.
+  std::size_t streams_total_bytes_{0};
+  /// Maximum input storage allowed for the connection.
+  std::size_t input_limit_{kInputLimit};
+  /// Whether the input limit has triggered.
+  bool input_limit_triggered_{false};
 
   /// Output chunks; shared ownership keeps in-flight data alive.
   std::deque<std::shared_ptr<std::string>> out_queue_{};
@@ -247,6 +290,8 @@ class connection : public std::enable_shared_from_this<connection> {
   highwater_cb on_highwater_;
   /// Callback invoked when all queued output has been written.
   write_complete_cb on_write_complete_{};
+  /// Callback invoked when input storage reaches or exceeds its limit.
+  input_limit_cb on_input_limit_{};
 };
 
 }  // namespace kuap::net

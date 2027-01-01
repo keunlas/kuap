@@ -1,9 +1,21 @@
 #include <kuap/net/connection.h>
 
+#include <exception>
 #include <format>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
+
+#define SAFE_CALLBACK(...)   \
+  do {                       \
+    try {                    \
+      __VA_ARGS__;           \
+    } catch (...) {          \
+      force_close_on_loop(); \
+      throw;                 \
+    }                        \
+  } while (false)
 
 namespace {
 
@@ -39,8 +51,8 @@ timepoint now() { return std::chrono::steady_clock::now(); }
 connection::connection(eventloop* loop, asio::ip::tcp::socket socket)
     : loop_(loop),
       socket_(std::move(socket)),
-      read_timeout_timer_(loop_->io_ctx()),
       read_timeout_(std::chrono::minutes(kReadTimeout)),
+      read_timeout_timer_(loop_->io_ctx()),
       highwater_mark_(kHighWaterSize),
       on_highwater_(default_highwater_cb) {
   asio::error_code ec;
@@ -68,6 +80,16 @@ const std::size_t& connection::highwater_mark() const noexcept {
   return highwater_mark_;
 }
 
+bool connection::is_input_limit() const noexcept {
+  return input_limit_triggered_;
+}
+
+std::size_t& connection::input_limit() noexcept { return input_limit_; }
+
+const std::size_t& connection::input_limit() const noexcept {
+  return input_limit_;
+}
+
 std::chrono::steady_clock::duration& connection::read_timeout() noexcept {
   return read_timeout_;
 }
@@ -90,6 +112,12 @@ void connection::set_on_highwater(std::size_t highwater_mark, highwater_cb cb) {
   on_highwater_ = std::move(cb);
 }
 
+void connection::set_on_input_limit(std::size_t input_limit,
+                                    input_limit_cb callback) {
+  input_limit_ = input_limit;
+  on_input_limit_ = std::move(callback);
+}
+
 void connection::set_on_write_complete(write_complete_cb cb) {
   on_write_complete_ = std::move(cb);
 }
@@ -99,7 +127,7 @@ void connection::start() {
   loop_->post([this, self]() {
     if (state_ == conn_state::idle) {
       state_ = conn_state::active;
-      if (on_connection_) on_connection_(self);
+      if (on_connection_) SAFE_CALLBACK(on_connection_(self));
       arm_read();
     }
   });
@@ -184,6 +212,12 @@ void connection::resume_read() {
 void connection::arm_read() {
   if (state_ != conn_state::active) return;
   if (rstate_ != read_state::idle) return;
+
+  if (streams_total_bytes_ + input_.readable() >= input_limit_) {
+    trigger_input_limit();
+    return;
+  }
+
   rstate_ = read_state::reading;
   auto self = shared_from_this();
 
@@ -216,6 +250,7 @@ void connection::arm_read() {
               rstate_ = read_state::paused;
             }
             if (state_ != conn_state::active) {
+              input_.clear(0);
               return;
             }
             if (ec || n == 0) {
@@ -223,6 +258,10 @@ void connection::arm_read() {
               return;
             }
             input_.commit(n);
+            if (streams_total_bytes_ + input_.readable() >= input_limit_) {
+              trigger_input_limit();
+              return;
+            }
             parse_frame();
             if (state_ == conn_state::active && rstate_ == read_state::idle) {
               arm_read();
@@ -241,38 +280,60 @@ void connection::parse_frame() {
       handle_error(io_direction::read,
                    std::make_error_code(std::errc::invalid_argument),
                    KUAP_FRAME_HEADER_LENGTH);
-    } else {
-      const std::size_t frame_size = KUAP_FRAME_HEADER_LENGTH + fhdr.body_len;
-      if (input_.readable() < frame_size) break;
-      std::string_view payload(input_.read_data() + KUAP_FRAME_HEADER_LENGTH,
-                               fhdr.body_len);
-      parse_stream(fhdr, payload);
-      input_.consume(frame_size);
+      return;
     }
+
+    const std::size_t frame_size = KUAP_FRAME_HEADER_LENGTH + fhdr.body_len;
+    if (input_.readable() < frame_size) break;
+    std::string_view payload(input_.read_data() + KUAP_FRAME_HEADER_LENGTH,
+                             fhdr.body_len);
+    parse_stream(fhdr, payload);
+    if (input_limit_triggered_ || state_ != conn_state::active) return;
+    input_.consume(frame_size);
   }
 }
 
 void connection::parse_stream(const frame::header& fhdr,
                               std::string_view payload) {
-  // PING -> PONG
+  // PING
   if (fhdr.type == KUAP_TYPE_PING) {
     if ((fhdr.flags & KUAP_FLAG_ACK) != 0) {
       send(pong(fhdr.stream_id).to_nstream());
     }
+    return;
   }
-  // Normal Stream (header + data)
-  else if (fhdr.type == KUAP_TYPE_HEADER || fhdr.type == KUAP_TYPE_DATA) {
-    auto it = streams_.try_emplace(fhdr.stream_id, fhdr.stream_id).first;
-    if (fhdr.type == KUAP_TYPE_HEADER) {
-      it->second.append_headers(payload);
-    } else {
-      it->second.append_body(payload);
+
+  // PONG
+  if (fhdr.type == KUAP_TYPE_PONG) return;  // do nothing
+
+  // HEADER or DATA
+  if (fhdr.type == KUAP_TYPE_HEADER || fhdr.type == KUAP_TYPE_DATA) {
+    auto it = streams_.find(fhdr.stream_id);
+    if (it == streams_.end()) {
+      it = streams_.try_emplace(fhdr.stream_id, fhdr.stream_id).first;
     }
-    if ((fhdr.flags & KUAP_FLAG_END_STREAM) != 0) {
-      if (on_stream_) on_stream_(shared_from_this(), &it->second, now());
+    auto& entry = it->second;
+    if (fhdr.type == KUAP_TYPE_HEADER) {
+      entry.value.append_headers(payload);
+    } else {
+      entry.value.append_body(payload);
+    }
+    entry.bytes += payload.size();
+    streams_total_bytes_ += payload.size();
+
+    if ((fhdr.flags & KUAP_FLAG_END_STREAM)) {
+      if (on_stream_) {
+        SAFE_CALLBACK(on_stream_(shared_from_this(), &entry.value, now()));
+      }
+      streams_total_bytes_ -= entry.bytes;
       streams_.erase(it);
     }
+    return;
   }
+
+  handle_error(io_direction::read,
+               std::make_error_code(std::errc::invalid_argument),
+               KUAP_FRAME_HEADER_LENGTH);
 }
 
 void connection::arm_write(std::string msg) {
@@ -284,7 +345,7 @@ void connection::arm_write(std::string msg) {
   out_bytes_ += msg.size();
   out_queue_.push_back(std::make_shared<std::string>(std::move(msg)));
   if (on_highwater_ && (out_bytes_ > highwater_mark_)) {
-    on_highwater_(shared_from_this(), out_bytes_);
+    SAFE_CALLBACK(on_highwater_(shared_from_this(), out_bytes_));
   }
   if (state_ == conn_state::active && wstate_ == write_state::idle) {
     handle_write();
@@ -332,12 +393,12 @@ void connection::handle_write() {
           handle_error(io_direction::write, ec, 0);
           return;
         }
-        const std::size_t low_water = highwater_mark_ / 2;
-        if (on_highwater_ &&
+        if ((on_highwater_) &&
             (rstate_ == read_state::paused ||
              rstate_ == read_state::reading_paused) &&
-            bytes_before > low_water && bytes_after <= low_water) {
-          on_highwater_(self, out_bytes_);
+            (bytes_before > highwater_mark_ / 2 &&
+             bytes_after <= highwater_mark_ / 2)) {
+          SAFE_CALLBACK(on_highwater_(self, out_bytes_));
         }
         if (state_ != conn_state::active) return;
         if (!out_queue_.empty()) {
@@ -347,9 +408,7 @@ void connection::handle_write() {
         if (wstate_ == write_state::shutdown_pending) {
           shutdown_write();
         }
-        if (on_write_complete_) {
-          on_write_complete_(self);
-        }
+        if (on_write_complete_) SAFE_CALLBACK(on_write_complete_(self));
         if (state_ == conn_state::active) {
           maybe_finish_close();
         }
@@ -444,10 +503,25 @@ void connection::maybe_finish_close() {
 
 void connection::force_close_on_loop() { finalize_connection(); }
 
+void connection::trigger_input_limit() {
+  if (input_limit_triggered_) return;
+  input_limit_triggered_ = true;
+
+  auto self = shared_from_this();
+  if (on_input_limit_) {
+    SAFE_CALLBACK(
+        on_input_limit_(self, streams_total_bytes_ + input_.readable()));
+  }
+  force_close_on_loop();
+}
+
 void connection::finalize_connection() {
   if (state_ == conn_state::closed) return;
   if (state_ == conn_state::idle) return;
   auto self = shared_from_this();
+
+  const bool read_in_flight =
+      rstate_ == read_state::reading || rstate_ == read_state::reading_paused;
 
   state_ = conn_state::closed;
   wstate_ = write_state::shutdown;
@@ -461,9 +535,27 @@ void connection::finalize_connection() {
   out_queue_.clear();
   out_bytes_ = 0;
   streams_.clear();
+  streams_total_bytes_ = 0;
+  if (!read_in_flight) input_.clear(0);
 
-  if (on_connection_) on_connection_(self);
-  if (on_close_) on_close_(self);  // last line
+  std::exception_ptr callback_error;
+  if (on_connection_) {
+    try {
+      on_connection_(self);
+    } catch (...) {
+      callback_error = std::current_exception();
+    }
+  }
+  if (on_close_) {
+    try {
+      on_close_(self);
+    } catch (...) {
+      if (!callback_error) callback_error = std::current_exception();
+    }
+  }
+  if (callback_error) std::rethrow_exception(callback_error);
 }
 
 }  // namespace kuap::net
+
+#undef SAFE_CALLBACK
