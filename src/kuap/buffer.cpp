@@ -26,6 +26,7 @@ std::error_code buffer::prepare(std::size_t len) {
     r_idx_ = kCheapPrepend;
     w_idx_ = r_idx_ + content_size;
   }
+  return {};
 }
 
 std::error_code buffer::commit(std::size_t len) noexcept {
