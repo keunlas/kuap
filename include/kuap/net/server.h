@@ -54,6 +54,12 @@ class server {
   /// Arms an asynchronous accept operation.
   void arm_accept();
 
+  /// Tasks to be handled when a connection is accepted.
+  void on_connection_accepted(const connection_ptr& conn);
+
+  /// Tasks to be handled when a connection is closed.
+  void on_connection_close(const connection_ptr& conn);
+
  private:
   /// Event loop that owns the acceptor.
   eventloop* base_loop_;
@@ -66,16 +72,14 @@ class server {
   /// Whether start() has been called.
   bool started_{false};
 
-  /// Output high-water mark for accepted connections.
-  std::size_t highwater_mark_{connection::kHighWaterSize};
-  /// High-water callback for accepted connections.
-  highwater_cb on_highwater_{};
-
   /// State-change callback for accepted connections.
   connection_cb on_connection_{};
   /// Stream callback for accepted connections.
   stream_cb on_stream_{};
-
+  /// Output high-water mark for accepted connections.
+  std::size_t highwater_mark_{connection::kHighWaterSize};
+  /// High-water callback for accepted connections.
+  highwater_cb on_highwater_{};
   /// Write-complete callback for accepted connections.
   write_complete_cb on_write_complete_{};
 };

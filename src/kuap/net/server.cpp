@@ -24,10 +24,12 @@ server::server(eventloop* base_loop, uint16_t port, int n_threads)
 server::~server() { stop(); }
 
 void server::start() {
-  if (started_) return;
-  started_ = true;
-  loop_pool_.start();
-  base_loop_->post([this] { arm_accept(); });
+  base_loop_->post([this] {
+    if (started_) return;
+    started_ = true;
+    loop_pool_.start();
+    arm_accept();
+  });
 }
 
 void server::stop() {
@@ -42,9 +44,7 @@ void server::set_on_connection(connection_cb cb) {
   on_connection_ = std::move(cb);
 }
 
-void server::set_on_stream(stream_cb cb) {
-  on_stream_ = std::move(cb);
-}
+void server::set_on_stream(stream_cb cb) { on_stream_ = std::move(cb); }
 
 void server::set_on_highwater(std::size_t highwater_mark, highwater_cb cb) {
   highwater_mark_ = highwater_mark;
@@ -64,19 +64,32 @@ void server::arm_accept() {
           [this, l](const std::error_code& ec, asio::ip::tcp::socket sock) {
             if (!ec) {
               auto conn = std::make_shared<connection>(l, std::move(sock));
-              conn->set_on_connection(on_connection_);
-              conn->set_on_stream(on_stream_);
-              conn->set_on_close({});
-              if (on_highwater_) {
-                conn->set_on_highwater(highwater_mark_, on_highwater_);
-              } else {
-                conn->highwater_mark() = highwater_mark_;
-              }
-              conn->set_on_write_complete(on_write_complete_);
-              conn->start();
+              on_connection_accepted(conn);
               arm_accept();
             }
           }));
 }
+
+void server::on_connection_accepted(const connection_ptr& conn) {
+  if (on_connection_) {
+    conn->set_on_connection(on_connection_);
+  }
+  if (on_stream_) {
+    conn->set_on_stream(on_stream_);
+  }
+  if (on_highwater_) {
+    conn->set_on_highwater(highwater_mark_, on_highwater_);
+  } else {
+    conn->highwater_mark() = highwater_mark_;
+  }
+  if (on_write_complete_) {
+    conn->set_on_write_complete(on_write_complete_);
+  }
+  conn->set_on_close(
+      [this](const connection_ptr& conn) { on_connection_close(conn); });
+  conn->start();
+}
+
+void server::on_connection_close(const connection_ptr& conn) {}
 
 }  // namespace kuap::net
