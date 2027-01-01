@@ -77,16 +77,13 @@ stream::header_map stream::parse_headers(std::string_view hdrs) {
 
   while (offset < hdrs.size()) {
     const std::size_t eol = hdrs.find("\r\n", offset);
-    std::string_view line;
-    if (eol == std::string_view::npos) {
-      line = hdrs.substr(offset);
-      offset = hdrs.size();
-    } else {
-      line = hdrs.substr(offset, eol - offset);
-      offset = eol + 2;
-    }
+    if (eol == std::string_view::npos) break;
+
+    const std::string_view line = hdrs.substr(offset, eol - offset);
+    offset = eol + 2;
 
     if (line.empty()) continue;
+    if (line.find_first_of("\r\n") != std::string_view::npos) continue;
 
     const std::size_t colon = line.find(':');
     if (colon == std::string_view::npos) continue;

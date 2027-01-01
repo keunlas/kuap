@@ -305,15 +305,12 @@ void connection::parse_frame() {
                                            KUAP_FRAME_HEADER_LENGTH, ec);
     (void)ec;  // There is no possibility of an parse error.
 
-    if (!frame::header::is_valid_type(fhdr.type)) {
-      handle_error(io_direction::read,
-                   std::make_error_code(std::errc::invalid_argument),
-                   KUAP_FRAME_HEADER_LENGTH);
-      return;
-    }
-
     const std::size_t frame_size = KUAP_FRAME_HEADER_LENGTH + fhdr.body_len;
     if (input_.readable() < frame_size) break;
+    if (!frame::header::is_valid_type(fhdr.type)) {
+      input_.consume(frame_size);
+      continue;
+    }
     std::string_view payload(input_.read_data() + KUAP_FRAME_HEADER_LENGTH,
                              fhdr.body_len);
     parse_stream(fhdr, payload);
