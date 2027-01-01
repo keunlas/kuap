@@ -2,6 +2,20 @@
 
 namespace kuap::frame {
 
+static bool is_valid_type(uint8_t t) {
+  switch (t) {
+    case KUAP_TYPE_DATA:
+    case KUAP_TYPE_HEADER:
+    case KUAP_TYPE_PING:
+    case KUAP_TYPE_PONG:
+      return true;
+
+    default:
+      break;
+  }
+  return false;
+}
+
 std::string header::to_nstream() const {
   std::string nstr;
   const auto ec = to_nstream(nstr);

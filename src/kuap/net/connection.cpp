@@ -224,8 +224,7 @@ void connection::arm_read() {
             }
             input_.commit(n);
             parse_frame();
-            if (state_ == conn_state::active &&
-                rstate_ == read_state::idle) {
+            if (state_ == conn_state::active && rstate_ == read_state::idle) {
               arm_read();
             }
           }));
@@ -236,7 +235,12 @@ void connection::parse_frame() {
     std::error_code ec;
     auto fhdr = kuap::frame::header::parse(input_.read_data(),
                                            KUAP_FRAME_HEADER_LENGTH, ec);
-    if (ec) return;
+    (void)ec;  // There is no possibility of an parse error.
+    if (!frame::header::is_valid_type(fhdr.type)) {
+      handle_error(io_direction::read,
+                   std::make_error_code(std::errc::invalid_argument),
+                   KUAP_FRAME_HEADER_LENGTH);
+    }
     const std::size_t frame_size = KUAP_FRAME_HEADER_LENGTH + fhdr.body_len;
     if (input_.readable() < frame_size) break;
     std::string_view payload(input_.read_data() + KUAP_FRAME_HEADER_LENGTH,
@@ -271,8 +275,7 @@ void connection::parse_stream(const frame::header& fhdr,
 
 void connection::arm_write(std::string msg) {
   if (state_ != conn_state::active) return;
-  if (wstate_ != write_state::idle &&
-      wstate_ != write_state::writing) {
+  if (wstate_ != write_state::idle && wstate_ != write_state::writing) {
     return;
   }
   if (msg.empty()) return;
@@ -382,6 +385,10 @@ void connection::handle_error(io_direction direction, const std::error_code& ec,
   // handle read error
   if (direction == io_direction::read) {
     if (read_timed_out) {
+      force_close_on_loop();
+      return;
+    }
+    if (ec == std::errc::invalid_argument) {
       force_close_on_loop();
       return;
     }

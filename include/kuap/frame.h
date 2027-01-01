@@ -88,6 +88,9 @@ struct header {
   /// Parses buf and reports status in ec; returns {} on failure.
   static header parse(const void* buf, std::size_t len,
                       std::error_code& ec) noexcept;
+
+  /// Check type is a valid type
+  static bool is_valid_type(uint8_t t);
 };
 
 }  // namespace kuap::frame
