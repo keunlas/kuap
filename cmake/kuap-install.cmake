@@ -35,7 +35,7 @@ install(
 )
 
 # pkg-config
-set(PC_PREFIX "$ENV{HOME}/.local")
+set(PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
 set(PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
 set(PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
 set(PC_REQUIRES "asio openssl")
