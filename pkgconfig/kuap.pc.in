@@ -1,0 +1,12 @@
+prefix=@PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@PC_LIBDIR@
+includedir=@PC_INCLUDEDIR@
+
+Name: @PROJECT_NAME@
+Description: Keunlas Universal Application Layer Protocol.
+Version: @PROJECT_VERSION@
+Requires: @PC_REQUIRES@
+
+Libs: -L${libdir} -lkuap
+Cflags: -I${includedir}

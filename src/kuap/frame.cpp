@@ -2,7 +2,7 @@
 
 namespace kuap::frame {
 
-static bool is_valid_type(uint8_t t) {
+bool header::is_valid_type(uint8_t t) {
   switch (t) {
     case KUAP_TYPE_DATA:
     case KUAP_TYPE_HEADER:
@@ -82,11 +82,6 @@ header header::parse(const void* buf, std::size_t len,
   header hdr{};
   ec = hdr.from_nstream(buf, len);
   return hdr;
-}
-
-bool header::is_valid_type(uint8_t type) {
-  return type == KUAP_TYPE_DATA || type == KUAP_TYPE_HEADER ||
-         type == KUAP_TYPE_PING || type == KUAP_TYPE_PONG;
 }
 
 }  // namespace kuap::frame
