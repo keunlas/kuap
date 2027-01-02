@@ -47,6 +47,7 @@ target_sources(kuap PUBLIC
 # Project Target Settings
 add_library(kuap::kuap ALIAS kuap)
 target_compile_options(kuap PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_features(kuap PUBLIC cxx_std_23)
 target_link_libraries(kuap PUBLIC PkgConfig::OPENSSL)
 target_link_libraries(kuap PUBLIC PkgConfig::ASIO)
 target_link_libraries(kuap PUBLIC PkgConfig::URING)
@@ -54,6 +55,7 @@ target_compile_definitions(kuap PUBLIC ASIO_HAS_IO_URING)
 set_target_properties(kuap PROPERTIES
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR}
+  FOLDER "kuap-libs"
 )
 
 # Build tests
