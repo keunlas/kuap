@@ -11,7 +11,17 @@
       "hidden": true,
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
-      "installDir": "${sourceDir}/out/install/${presetName}"
+      "installDir": "${sourceDir}/out/install/${presetName}",
+      "cacheVariables": {
+        "CMAKE_FIND_DEBUG_MODE": {
+          "type": "BOOL",
+          "value": "OFF"
+        },
+        "BUILD_SHARED_LIBS": {
+          "type": "BOOL",
+          "value": "OFF"
+        }
+      }
     },
     {
       "name": "debug",
@@ -20,14 +30,6 @@
         "CMAKE_BUILD_TYPE": {
           "type": "STRING",
           "value": "Debug"
-        },
-        "CMAKE_EXPORT_COMPILE_COMMANDS": {
-          "type": "BOOL",
-          "value": "ON"
-        },
-        "CMAKE_FIND_DEBUG_MODE": {
-          "type": "BOOL",
-          "value": "OFF"
         },
         "BUILD_TESTING": {
           "type": "BOOL",
@@ -46,14 +48,6 @@
         "CMAKE_BUILD_TYPE": {
           "type": "STRING",
           "value": "Release"
-        },
-        "CMAKE_EXPORT_COMPILE_COMMANDS": {
-          "type": "BOOL",
-          "value": "OFF"
-        },
-        "CMAKE_FIND_DEBUG_MODE": {
-          "type": "BOOL",
-          "value": "OFF"
         },
         "BUILD_TESTING": {
           "type": "BOOL",

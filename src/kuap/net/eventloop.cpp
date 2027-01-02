@@ -9,7 +9,14 @@ eventloop::eventloop()
 
 asio::io_context& eventloop::io_ctx() { return io_ctx_; }
 
-void eventloop::run() { io_ctx_.run(); }
+void eventloop::run() {
+  try {
+    io_ctx_.run();
+  } catch (const std::exception& e) {
+    const std::string emsg{"your callbacks has threw a exception: "};
+    throw std::runtime_error(emsg + e.what());
+  }
+}
 
 void eventloop::post(std::function<void()> cb) {
   asio::post(io_ctx_, std::move(cb));

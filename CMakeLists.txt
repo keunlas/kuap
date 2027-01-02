@@ -5,7 +5,7 @@ project(kuap VERSION 1.0.0 LANGUAGES CXX)
 # Build Options
 option(BUILD_TESTING "Build tests" OFF)
 option(BUILD_EXAMPLES "Build examples" OFF)
-option(BUILD_SHARED_LIBS "Build shared libraries" ON)
+option(BUILD_SHARED_LIBS "Build shared libraries" OFF)
 
 # CMake Tools
 include(CTest) # for ctest
