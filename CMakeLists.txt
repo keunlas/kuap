@@ -16,6 +16,7 @@ include(CMakePackageConfigHelpers) # for install
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ASIO REQUIRED IMPORTED_TARGET asio)
 pkg_check_modules(OPENSSL REQUIRED IMPORTED_TARGET openssl)
+pkg_check_modules(URING REQUIRED IMPORTED_TARGET liburing)
 
 # Project Target
 add_library(kuap
@@ -41,6 +42,8 @@ set_target_properties(kuap PROPERTIES
 )
 target_link_libraries(kuap PUBLIC PkgConfig::OPENSSL)
 target_link_libraries(kuap PUBLIC PkgConfig::ASIO)
+target_link_libraries(kuap PUBLIC PkgConfig::URING)
+target_compile_definitions(kuap PUBLIC ASIO_HAS_IO_URING)
 target_sources(kuap PUBLIC
   FILE_SET HEADERS BASE_DIRS include FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/include/kuap/kuap.h
