@@ -30,20 +30,6 @@ add_library(kuap
   ${CMAKE_CURRENT_SOURCE_DIR}/src/kuap/net/tls/transport.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/kuap/net/tls/server.cpp
 )
-
-# Project Target Settings
-add_library(kuap::kuap ALIAS kuap)
-target_compile_options(kuap PRIVATE
-  $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
-)
-set_target_properties(kuap PROPERTIES
-  VERSION ${PROJECT_VERSION}
-  SOVERSION ${PROJECT_VERSION_MAJOR}
-)
-target_link_libraries(kuap PUBLIC PkgConfig::OPENSSL)
-target_link_libraries(kuap PUBLIC PkgConfig::ASIO)
-target_link_libraries(kuap PUBLIC PkgConfig::URING)
-target_compile_definitions(kuap PUBLIC ASIO_HAS_IO_URING)
 target_sources(kuap PUBLIC
   FILE_SET HEADERS BASE_DIRS include FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/include/kuap/kuap.h
@@ -58,6 +44,17 @@ target_sources(kuap PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include/kuap/net/tls/server.h
 )
 
+# Project Target Settings
+add_library(kuap::kuap ALIAS kuap)
+target_compile_options(kuap PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(kuap PUBLIC PkgConfig::OPENSSL)
+target_link_libraries(kuap PUBLIC PkgConfig::ASIO)
+target_link_libraries(kuap PUBLIC PkgConfig::URING)
+target_compile_definitions(kuap PUBLIC ASIO_HAS_IO_URING)
+set_target_properties(kuap PROPERTIES
+  VERSION ${PROJECT_VERSION}
+  SOVERSION ${PROJECT_VERSION_MAJOR}
+)
 
 # Build tests
 if(BUILD_TESTING)

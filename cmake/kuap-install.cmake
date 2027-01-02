@@ -38,7 +38,7 @@ install(
 set(PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
 set(PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
 set(PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
-set(PC_REQUIRES "asio openssl")
+set(PC_REQUIRES "asio openssl liburing")
 configure_file(
   pkgconfig/kuap.pc.in
   ${CMAKE_CURRENT_BINARY_DIR}/kuap.pc
@@ -46,5 +46,5 @@ configure_file(
 )
 install(
   FILES ${CMAKE_CURRENT_BINARY_DIR}/kuap.pc
-  DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig COMPONENT dev
 )
